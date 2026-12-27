@@ -6,6 +6,7 @@ use crate::apps::{AppProfile, NotificationPriority};
 #[cfg(test)]
 use crate::apps::adapt_notification;
 use crate::spring::{CANVAS_W, ExpandedButtons, HitAction, Rect, Spring, TOP_MARGIN, expanded_buttons};
+use crate::updater::UpdateState;
 
 #[derive(Debug, Clone)]
 pub struct RgbaImage {
@@ -104,6 +105,7 @@ pub struct IslandState {
     pub notifications: Vec<NotificationItem>,
     pub selected_notif_index: usize,
     pub notif_status: NotificationAccessStatus,
+    pub update_state: UpdateState,
     pub system: SystemSnapshot,
 
     pub hovered: bool,
@@ -148,6 +150,7 @@ impl IslandState {
             notifications: Vec::new(),
             selected_notif_index: 0,
             notif_status: NotificationAccessStatus::Checking,
+            update_state: UpdateState::Idle,
             system: SystemSnapshot::default(),
             hovered: false,
             pinned_expanded: false,
@@ -334,6 +337,19 @@ impl IslandState {
         self.sync_targets(now);
     }
 
+    /// Snappily collapses any expanded card or active notification banner back to the idle orb.
+    pub fn collapse_immediately(&mut self, now: Instant) -> bool {
+        let was_open = self.hovered || self.pinned_expanded || self.banner_until.is_some();
+        if !was_open {
+            return false;
+        }
+        self.hovered = false;
+        self.pinned_expanded = false;
+        self.banner_until = None;
+        self.sync_targets(now);
+        true
+    }
+
     pub fn is_hidden(&self) -> bool {
         self.auto_hide_fullscreen && self.system.fullscreen_active
     }
@@ -380,20 +396,21 @@ impl IslandState {
 
         let (w, h, r, exp) = match self.current_view(now) {
             IslandView::IdleCompact => {
-                // Always stay a pure sleek round Grok Bot orb (unread state uses an embedded micro-badge & rim tint).
+                // Always stay a pure sleek round Grok Bot orb (unread cue lives subtly inside the orb).
                 (46.0, 46.0, 23.0, 0.0)
             }
-            IslandView::MediaCompact => (236.0, 40.0, 20.0, 0.0),
-            IslandView::NotificationBanner => (368.0, 66.0, 24.0, 0.5),
-            IslandView::ExpandedMedia => (388.0, 126.0, 28.0, 1.0),
+            IslandView::MediaCompact => (232.0, 38.0, 19.0, 0.0),
+            // Ultra-slim streamlined Apple-style capsule banner (perfect semicircular ends).
+            IslandView::NotificationBanner => (332.0, 50.0, 25.0, 0.45),
+            IslandView::ExpandedMedia => (380.0, 124.0, 28.0, 1.0),
             IslandView::ExpandedNotification => {
                 if self.notifications.len() > 1 {
-                    (396.0, 138.0, 28.0, 1.0)
+                    (364.0, 124.0, 26.0, 1.0)
                 } else {
-                    (396.0, 124.0, 28.0, 1.0)
+                    (364.0, 108.0, 26.0, 1.0)
                 }
             }
-            IslandView::ExpandedStatus => (368.0, 112.0, 26.0, 1.0),
+            IslandView::ExpandedStatus => (360.0, 112.0, 26.0, 1.0),
         };
 
         self.width.set_target(w);
@@ -460,20 +477,20 @@ impl IslandState {
                 }
             }
             IslandView::ExpandedStatus => {
-                if matches!(
-                    self.notif_status,
-                    NotificationAccessStatus::NeedsPackageIdentity
-                        | NotificationAccessStatus::PermissionDenied
-                ) && btns.status_footer.contains(x, y)
-                {
-                    return HitAction::OpenNotificationSettings;
+                if btns.status_footer.contains(x, y) {
+                    if matches!(self.update_state, UpdateState::Available(_)) {
+                        return HitAction::InstallUpdate;
+                    }
+                    if matches!(
+                        self.notif_status,
+                        NotificationAccessStatus::NeedsPackageIdentity
+                            | NotificationAccessStatus::PermissionDenied
+                    ) {
+                        return HitAction::OpenNotificationSettings;
+                    }
                 }
             }
-            IslandView::NotificationBanner => {
-                if btns.dismiss.contains(x, y) {
-                    return HitAction::DismissNotification;
-                }
-            }
+            IslandView::NotificationBanner => {}
             _ => {}
         }
 
@@ -672,6 +689,21 @@ mod tests {
         let t_later = t0 + Duration::from_secs(6);
         state.step(0.016, t_later);
         assert_eq!(state.current_view(t_later), IslandView::MediaCompact);
+    }
+
+    #[test]
+    fn collapse_immediately_closes_expanded_and_banner() {
+        let mut state = IslandState::new();
+        let t0 = Instant::now();
+        state.push_demo_notification(t0);
+        state.pinned_expanded = true;
+        state.hovered = true;
+        assert!(state.collapse_immediately(t0));
+        assert!(!state.pinned_expanded);
+        assert!(!state.hovered);
+        assert!(state.banner_until.is_none());
+        assert_eq!(state.current_view(t0), IslandView::IdleCompact);
+        assert!(!state.collapse_immediately(t0));
     }
 
     #[test]

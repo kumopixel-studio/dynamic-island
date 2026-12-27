@@ -26,8 +26,9 @@
 ## 特性
 
 - **硬件加速原生渲染**：Win32 无边框置顶合成窗口（`WS_EX_NOREDIRECTIONBITMAP`）+ **Direct3D 11 + DirectComposition + Direct2D + DirectWrite**，搭配 GPU 高斯模糊阴影（`CLSID_D2D1Shadow`）与灰度文字抗锯齿，无虚影重影。
-- **圆形 Grok Bot 伴侣形态**：空闲时不展开为一个纯平哑光圆球（`44×44`），支持自然眨眼（含双眨眼）、轻盈呼吸漂浮、**全局鼠标视线跟随**（仅转眼珠，不乱变色/放大），30 秒无操作进入安静「打盹模式」。
-- **丝滑弹簧与多样动效**：基于 `DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT` 按显示器真实刷新率 VSync 同步出帧，圆球 ⇄ 胶囊 ⇄ 展开卡片液态形变、高优先级通知扩散涟漪光环。
+- **圆形 Grok Bot 伴侣形态**：空闲时不展开为一个纯平哑光圆球（`46×46`），支持自然眨眼（含双眨眼）、轻盈呼吸漂浮、**全局鼠标视线跟随**（仅转眼珠），30 秒无操作进入安静「打盹模式」；有未读通知时球体底部浮现一颗极简呼吸品牌光点，保持 100% 纯净圆形轮廓。
+- **苹果极简流线胶囊通知**：纤细流线横幅（`332×50` 完全半圆两端）、无框极简展开卡片（矢量 `×` / 双勾清除按钮 + iOS 风格圆点分页指示器），**点击屏幕任意空白处即秒速优雅收回**。
+- **原生自动更新**：内置基于 Windows WinHTTP 的 GitHub Releases 自动更新检查与一键静默升级（自动区分安装版 / 便携版并重启新版），无需任何第三方网络依赖库。
 - **主流应用真实扁平图标与适配**：内置基于 **Remix Icon / IconPark / Material Design Icons**（Apache-2.0 开源图标库）统一制作的 **微信、QQ、Orca、飞书、钉钉、Telegram、Discord、Slack、Teams、Codex、VS Code、浏览器、Steam、邮件、系统通知** 15 款高清圆角扁平图标；其余已安装应用自动通过 Windows `AppInfo::DisplayInfo::GetLogo` 读取真实图标。
 - **胶囊外鼠标穿透**：通过动态 `WM_NCHITTEST` 精确判断圆角胶囊范围，胶囊外的所有点击直接穿透到下方窗口。
 - **媒体控制（SMTC）**：实时读取系统媒体会话的歌名、歌手、封面缩略图（WIC 解码）、播放进度条，支持动画频谱和上一首 / 播放暂停 / 下一首控制。
@@ -51,6 +52,7 @@ src/
 ├── window.rs          # Win32 置顶透明窗口、VSync 帧循环与系统托盘菜单
 ├── media.rs           # 后台 SMTC 媒体监听线程 + WIC 封面解码
 ├── notifications.rs   # 后台 UserNotificationListener 双向同步线程
+├── updater.rs         # 原生 WinHTTP GitHub Releases 自动更新线程
 └── system.rs          # 全屏检测、电池、音量与本地时间读取
 ```
 
@@ -58,8 +60,8 @@ src/
 
 前往 [**GitHub Releases**](https://github.com/kumopixel-studio/dynamic-island/releases) 下载对应安装包：
 
-- **`DynamicIsland-v0.1.0-x64-Setup.zip`**（推荐）：解压后右键以 PowerShell 运行 `install.ps1`，自动安装到 `%LOCALAPPDATA%\Programs\DynamicIsland`、导入签名证书并注册 Sparse Package 以接管全部 Windows 通知，同时创建桌面与开始菜单快捷方式；卸载运行 `uninstall.ps1` 即可。
-- **`DynamicIsland-v0.1.0-x64-portable.zip`**：绿色免安装单文件版本，双击即用（支持圆形 Grok Bot 动画、媒体控制、时间/电量/音量、全屏自动隐藏；不含系统通知接管）。
+- **`DynamicIsland-v0.2.0-x64-Setup.zip`**（推荐）：解压后右键以 PowerShell 运行 `install.ps1`，自动安装到 `%LOCALAPPDATA%\Programs\DynamicIsland`、导入签名证书并注册 Sparse Package 以接管全部 Windows 通知，同时创建桌面与开始菜单快捷方式；卸载运行 `uninstall.ps1` 即可。
+- **`DynamicIsland-v0.2.0-x64-portable.zip`**：绿色免安装单文件版本，双击即用（支持圆形 Grok Bot 动画、媒体控制、时间/电量/音量、全屏自动隐藏与自动检查更新）。
 
 > 说明：正式发布的用户版本已完全移除所有测试通知菜单与演示数据。
 

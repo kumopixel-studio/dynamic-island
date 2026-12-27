@@ -7,6 +7,7 @@ mod renderer;
 mod spring;
 mod state;
 mod system;
+mod updater;
 mod window;
 
 use windows::Win32::Foundation::{ERROR_ALREADY_EXISTS, GetLastError};

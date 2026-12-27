@@ -26,8 +26,9 @@
 ## Features
 
 - **Hardware-accelerated native rendering**: Win32 frameless topmost composition window (`WS_EX_NOREDIRECTIONBITMAP`) + **Direct3D 11 + DirectComposition + Direct2D + DirectWrite** with GPU Gaussian blur shadow (`CLSID_D2D1Shadow`) and grayscale text AA.
-- **Round Grok Bot orb mascot**: Floats as a pure flat matte circular orb (`44×44`) when idle with natural blinking (including occasional double-blinks), gentle breathing/floating, **global eyes-only mouse gaze tracking**, and sleepy rest mode after 30s idle.
-- **Spring physics animations**: VSync-paced (`DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT`) liquid morphing from round orb → pill → expanded card, expanding sonar ripple rings on high-priority alerts, and rounded-rect layer clipping.
+- **Round Grok Bot orb mascot**: Floats as a pure flat matte circular orb (`46×46`) when idle with natural blinking, gentle breathing, **global eyes-only mouse gaze tracking**, and sleepy mode after 30s idle; unread messages show only a refined breathing brand-colored light dot nestled inside the bottom rim.
+- **Apple-style minimal streamlined capsules**: Ultra-slim semicircular notification banner (`332×50`), frameless expanded card with minimalist vector `×` / clear-all icons and iOS page dots, and **instant click-anywhere-outside collapse**.
+- **Built-in GitHub auto-updater**: Zero-dependency WinHTTP background update check & one-click self-update from GitHub Releases (automatically matching Setup vs Portable builds).
 - **Unified open-source flat app icons & adapters**: 15 crisp rounded flat icons built from **Remix Icon / IconPark / Material Design Icons** (Apache-2.0) covering **WeChat, QQ, Orca, Feishu, DingTalk, Telegram, Discord, Slack, Teams, Codex, VS Code, Chrome/browsers, Steam, Mail, and System** — plus automatic Windows `AppInfo::DisplayInfo::GetLogo` fetching for every other installed app.
 - **Click-through outside the pill**: Dynamic `WM_NCHITTEST` hit-testing lets clicks outside the rounded pill pass straight through to apps underneath.
 - **Media playback (SMTC)**: Live track title, artist, album art thumbnail (decoded via WIC), animated equalizer bars, playback progress bar, and Previous / Play-Pause / Next controls.
@@ -51,6 +52,7 @@ src/
 ├── window.rs          # Win32 overlay window, VSync frame loop, tray menu
 ├── media.rs           # Background SMTC media worker + WIC thumbnail decode
 ├── notifications.rs   # Background UserNotificationListener two-way sync worker
+├── updater.rs         # Native WinHTTP GitHub Releases auto-updater worker
 └── system.rs          # Fullscreen, battery, volume, and local clock probes
 ```
 
@@ -58,8 +60,8 @@ src/
 
 Grab the latest release from [**GitHub Releases**](https://github.com/kumopixel-studio/dynamic-island/releases):
 
-- **`DynamicIsland-v0.1.0-x64-Setup.zip`** *(Recommended)*: Full installer with one-click `install.ps1` (installs to `%LOCALAPPDATA%\Programs\DynamicIsland`, registers the Sparse Package for all Windows notifications, and creates Desktop/Start Menu shortcuts). Includes `uninstall.ps1`.
-- **`DynamicIsland-v0.1.0-x64-portable.zip`**: Zero-install portable single executable for SMTC media controls, Grok Bot orb, system status, and fullscreen auto-hide.
+- **`DynamicIsland-v0.2.0-x64-Setup.zip`** *(Recommended)*: Full installer with one-click `install.ps1` (installs to `%LOCALAPPDATA%\Programs\DynamicIsland`, registers the Sparse Package for all Windows notifications, and creates Desktop/Start Menu shortcuts). Includes `uninstall.ps1`.
+- **`DynamicIsland-v0.2.0-x64-portable.zip`**: Zero-install portable single executable for SMTC media controls, Grok Bot orb, system status, fullscreen auto-hide, and auto-update checks.
 
 > Note: Production release builds contain **no** demo/test menu items.
 

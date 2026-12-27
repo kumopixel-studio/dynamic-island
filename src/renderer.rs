@@ -58,6 +58,7 @@ use crate::state::{
     BotMood, IslandState, IslandView, NotificationAccessStatus, RgbaImage, truncate_chars,
 };
 use crate::system::local_time_strings;
+use crate::updater::UpdateState;
 
 const ICON_WECHAT: &[u8] = include_bytes!("../assets/apps/wechat.png");
 const ICON_QQ: &[u8] = include_bytes!("../assets/apps/qq.png");
@@ -156,7 +157,6 @@ pub struct Renderer {
     fmt_body_wrap: IDWriteTextFormat,
     fmt_small: IDWriteTextFormat,
     fmt_small_center: IDWriteTextFormat,
-    fmt_micro_center: IDWriteTextFormat,
     fmt_small_right: IDWriteTextFormat,
     fmt_clock: IDWriteTextFormat,
 
@@ -250,8 +250,6 @@ impl Renderer {
             let fmt_small = make_format(&dwrite, 11.0, DWRITE_FONT_WEIGHT_MEDIUM)?;
             let fmt_small_center = make_format(&dwrite, 11.0, DWRITE_FONT_WEIGHT_MEDIUM)?;
             fmt_small_center.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER)?;
-            let fmt_micro_center = make_format(&dwrite, 9.5, DWRITE_FONT_WEIGHT_SEMI_BOLD)?;
-            fmt_micro_center.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER)?;
             let fmt_small_right = make_format(&dwrite, 11.0, DWRITE_FONT_WEIGHT_MEDIUM)?;
             fmt_small_right.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_TRAILING)?;
             let fmt_clock = make_format(&dwrite, 22.0, DWRITE_FONT_WEIGHT_SEMI_BOLD)?;
@@ -276,7 +274,6 @@ impl Renderer {
                 fmt_body_wrap,
                 fmt_small,
                 fmt_small_center,
-                fmt_micro_center,
                 fmt_small_right,
                 fmt_clock,
                 target_bmp: None,
@@ -444,36 +441,6 @@ impl Renderer {
             self.d2d_ctx.Clear(Some(&rgba(0.0, 0.0, 0.0, 0.0)));
 
             if opacity > 0.01 {
-                // Expanding sonar ripple ring for high-priority notifications (calls / approvals / errors).
-                if state.ripple_phase > 0.0 && state.ripple_phase < 1.0
-                    && let Some(notif) = state.selected_notification()
-                {
-                    let p = state.ripple_phase;
-                    let ease = 1.0 - (1.0 - p) * (1.0 - p);
-                    let spread = 2.0 + ease * 14.0;
-                    let alpha = (1.0 - p) * 0.42 * opacity;
-                    let ripple_rect = Rect::from_xywh(
-                        pill.left - spread,
-                        pill.top - spread * 0.85,
-                        pill.width() + spread * 2.0,
-                        pill.height() + spread * 1.7,
-                    );
-                    self.brushes
-                        .brand_dynamic
-                        .SetColor(&hex(notif.app.accent_rgb, 1.0));
-                    self.brushes.brand_dynamic.SetOpacity(alpha);
-                    self.d2d_ctx.DrawRoundedRectangle(
-                        &D2D1_ROUNDED_RECT {
-                            rect: to_d2d_rect(ripple_rect),
-                            radiusX: radius + spread,
-                            radiusY: radius + spread * 0.85,
-                        },
-                        &self.brushes.brand_dynamic,
-                        1.8 * (1.0 - p * 0.5),
-                        None,
-                    );
-                }
-
                 // Real GPU Gaussian blur shadow (smooth falloff, zero stepped ghost rings).
                 if let Some(cmd_list) = &shadow_cmd {
                     self.draw_shadow_from_list(cmd_list, opacity);
@@ -526,7 +493,7 @@ impl Renderer {
                     std::mem::ManuallyDrop::drop(&mut mask_drop);
                 }
 
-                // Subtle hairline specular rim (tinted with active app brand color during alerts).
+                // Restraint-first hairline rim: pure subtle specular or soft brand breathing tint.
                 let border_rr = D2D1_ROUNDED_RECT {
                     rect: to_d2d_rect(Rect {
                         left: pill.left + 0.5,
@@ -540,85 +507,18 @@ impl Renderer {
                 match view {
                     IslandView::IdleCompact => {
                         if let Some(notif) = state.selected_notification() {
-                            // Subtle brand-colored hairline rim tells you at a glance which app pinged.
+                            // Pure circular silhouette — zero protruding badge! Only a faint breathing brand tint.
+                            let breath = 0.24 + 0.14 * (state.float_phase.sin() * 0.5 + 0.5);
                             self.brushes
                                 .brand_dynamic
                                 .SetColor(&hex(notif.app.accent_rgb, 1.0));
-                            self.brushes.brand_dynamic.SetOpacity(0.52 * opacity);
+                            self.brushes.brand_dynamic.SetOpacity(breath * opacity);
                             self.d2d_ctx.DrawRoundedRectangle(
                                 &border_rr,
                                 &self.brushes.brand_dynamic,
-                                1.15,
+                                0.9,
                                 None,
                             );
-
-                            // Sleek iOS-style circular micro-badge nestled on the top-right rim of the orb
-                            // (drawn outside the clip layer with a dark #09090C cutout halo for crisp separation).
-                            let count = state.notifications.len();
-                            let bx = pill.right - 6.0;
-                            let by = pill.top + 6.0;
-                            let br = if count > 1 { 7.8 } else { 5.8 };
-
-                            // Cutout ring matching the obsidian orb fill.
-                            self.brushes.body.SetOpacity(opacity);
-                            self.d2d_ctx.FillRoundedRectangle(
-                                &D2D1_ROUNDED_RECT {
-                                    rect: to_d2d_rect(Rect::from_xywh(
-                                        bx - br - 2.0,
-                                        by - br - 2.0,
-                                        (br + 2.0) * 2.0,
-                                        (br + 2.0) * 2.0,
-                                    )),
-                                    radiusX: br + 2.0,
-                                    radiusY: br + 2.0,
-                                },
-                                &self.brushes.body,
-                            );
-
-                            // Brand-colored glowing dot / count pill.
-                            self.brushes
-                                .brand_dynamic
-                                .SetColor(&hex(notif.app.accent_rgb, 1.0));
-                            self.brushes.brand_dynamic.SetOpacity(opacity);
-                            self.d2d_ctx.FillRoundedRectangle(
-                                &D2D1_ROUNDED_RECT {
-                                    rect: to_d2d_rect(Rect::from_xywh(
-                                        bx - br,
-                                        by - br,
-                                        br * 2.0,
-                                        br * 2.0,
-                                    )),
-                                    radiusX: br,
-                                    radiusY: br,
-                                },
-                                &self.brushes.brand_dynamic,
-                            );
-
-                            if count > 1 {
-                                let label = if count > 9 {
-                                    "9+".to_string()
-                                } else {
-                                    count.to_string()
-                                };
-                                // Pick dark ink on bright accent colors (e.g. Orca cyan) for crisp legibility.
-                                let r = ((notif.app.accent_rgb >> 16) & 0xFF) as f32;
-                                let g = ((notif.app.accent_rgb >> 8) & 0xFF) as f32;
-                                let b = (notif.app.accent_rgb & 0xFF) as f32;
-                                let luma = 0.299 * r + 0.587 * g + 0.114 * b;
-                                let text_brush = if luma > 165.0 {
-                                    self.brushes.dark_ink.SetOpacity(opacity);
-                                    &self.brushes.dark_ink
-                                } else {
-                                    self.brushes.white.SetOpacity(opacity);
-                                    &self.brushes.white
-                                };
-                                self.draw_text(
-                                    &label,
-                                    &self.fmt_micro_center,
-                                    Rect::from_xywh(bx - br, by - br, br * 2.0, br * 2.0),
-                                    text_brush,
-                                );
-                            }
                         } else {
                             self.brushes.rim.SetOpacity(opacity);
                             self.d2d_ctx
@@ -627,33 +527,28 @@ impl Renderer {
                     }
                     IslandView::NotificationBanner | IslandView::ExpandedNotification => {
                         if let Some(notif) = state.selected_notification() {
-                            let pulse = if notif.priority == NotificationPriority::High {
-                                0.35 + 0.35 * (state.pulse_phase.sin() * 0.5 + 0.5)
+                            let rim_alpha = if notif.priority == NotificationPriority::High {
+                                0.26 + 0.22 * (state.pulse_phase.sin() * 0.5 + 0.5)
                             } else {
-                                0.32
+                                0.18
                             };
+                            self.brushes.rim.SetOpacity(0.75 * opacity);
+                            self.d2d_ctx
+                                .DrawRoundedRectangle(&border_rr, &self.brushes.rim, 0.8, None);
                             self.brushes
                                 .brand_dynamic
                                 .SetColor(&hex(notif.app.accent_rgb, 1.0));
-                            self.brushes.brand_dynamic.SetOpacity(pulse * opacity);
+                            self.brushes.brand_dynamic.SetOpacity(rim_alpha * opacity);
                             self.d2d_ctx.DrawRoundedRectangle(
                                 &border_rr,
                                 &self.brushes.brand_dynamic,
-                                if notif.priority == NotificationPriority::High {
-                                    1.3
-                                } else {
-                                    0.95
-                                },
+                                0.95,
                                 None,
                             );
                         } else {
                             self.brushes.rim.SetOpacity(opacity);
-                            self.d2d_ctx.DrawRoundedRectangle(
-                                &border_rr,
-                                &self.brushes.rim,
-                                0.85,
-                                None,
-                            );
+                            self.d2d_ctx
+                                .DrawRoundedRectangle(&border_rr, &self.brushes.rim, 0.85, None);
                         }
                     }
                     _ => {
@@ -788,11 +683,10 @@ impl Renderer {
             let combined_eye_y = state.eye_scale_y * state.eye_widen.value;
             let breath = 0.5 + 0.5 * state.float_phase.sin();
             if let Some(notif) = state.selected_notification() {
-                // Keep the exact pure centered circle & calm white eyes; tint only the soft eye halo
-                // with the app's brand color (the crisp micro-badge & rim carry the color cue).
+                // Pure circular orb: calm eyes shifted gently upward + delicate breathing brand light dot inside the bottom rim.
                 self.draw_grok_bot_face(
                     cx,
-                    cy,
+                    cy - 2.0,
                     combined_eye_y,
                     state.gaze_x.value,
                     state.gaze_y.value,
@@ -800,6 +694,47 @@ impl Renderer {
                     notif.app.accent_rgb,
                     opacity * (0.94 + 0.06 * breath),
                     false,
+                );
+
+                // Minimalist breathing indicator dot nestled inside bottom of the orb (zero cluttered number bubble!).
+                let dot_y = pill.bottom - 7.5;
+                let dot_r = 2.2 + 0.45 * breath;
+                let halo_r = dot_r + 2.6;
+                self.brushes
+                    .eye_glow
+                    .SetColor(&hex(notif.app.accent_rgb, 0.28 + 0.18 * breath));
+                self.brushes.eye_glow.SetOpacity(opacity);
+                self.d2d_ctx.FillRoundedRectangle(
+                    &D2D1_ROUNDED_RECT {
+                        rect: to_d2d_rect(Rect::from_xywh(
+                            cx - halo_r,
+                            dot_y - halo_r,
+                            halo_r * 2.0,
+                            halo_r * 2.0,
+                        )),
+                        radiusX: halo_r,
+                        radiusY: halo_r,
+                    },
+                    &self.brushes.eye_glow,
+                );
+                self.brushes
+                    .brand_dynamic
+                    .SetColor(&hex(notif.app.accent_rgb, 1.0));
+                self.brushes
+                    .brand_dynamic
+                    .SetOpacity((0.82 + 0.18 * breath) * opacity);
+                self.d2d_ctx.FillRoundedRectangle(
+                    &D2D1_ROUNDED_RECT {
+                        rect: to_d2d_rect(Rect::from_xywh(
+                            cx - dot_r,
+                            dot_y - dot_r,
+                            dot_r * 2.0,
+                            dot_r * 2.0,
+                        )),
+                        radiusX: dot_r,
+                        radiusY: dot_r,
+                    },
+                    &self.brushes.brand_dynamic,
                 );
             } else {
                 // Pure floating flat round Grok Bot orb!
@@ -855,85 +790,80 @@ impl Renderer {
         }
     }
 
+    /// Scheme A: Apple-style ultra-slim streamlined capsule notification banner.
+    /// Zero boxy tag chips, zero protruding number balls, zero outer wireframe lines.
     unsafe fn draw_notification_banner(&self, state: &IslandState, pill: Rect, opacity: f32) {
         unsafe {
             let Some(notif) = state.selected_notification() else {
                 return;
             };
-            let icon_rect = Rect::from_xywh(pill.left + 14.0, pill.top + 15.0, 36.0, 36.0);
+            let cy = (pill.top + pill.bottom) * 0.5;
+            let icon_size = 30.0;
+            let icon_rect = Rect::from_xywh(
+                pill.left + 11.0,
+                cy - icon_size * 0.5,
+                icon_size,
+                icon_size,
+            );
             self.draw_app_badge(&notif.app, notif.logo_id, icon_rect, opacity);
 
-            self.brushes.white.SetOpacity(opacity);
-            self.brushes.muted.SetOpacity(opacity);
+            self.brushes.white.SetOpacity(0.96 * opacity);
+            self.brushes.muted.SetOpacity(0.66 * opacity);
 
-            let text_left = icon_rect.right + 12.0;
-            let right_reserve = if state.notifications.len() > 1 { 48.0 } else { 18.0 };
-            let text_w = (pill.right - right_reserve - text_left).max(40.0);
+            let text_left = icon_rect.right + 11.0;
+            let right_pad = if state.notifications.len() > 1 { 26.0 } else { 18.0 };
+            let text_w = (pill.right - right_pad - text_left).max(60.0);
 
-            // Title row with optional category tag chip (e.g. 通话 / 图片 / 待处理).
-            let mut title_w = text_w;
-            if let Some(tag) = &notif.tag {
-                let chip_w = (tag.chars().count() as f32 * 11.5 + 14.0).clamp(36.0, 58.0);
-                let chip_rect = Rect::from_xywh(
-                    text_left + text_w - chip_w,
-                    pill.top + 13.0,
-                    chip_w,
-                    18.0,
-                );
-                self.brushes
-                    .brand_dynamic
-                    .SetColor(&hex(notif.app.accent_rgb, 1.0));
-                self.brushes.brand_dynamic.SetOpacity(0.24 * opacity);
-                self.d2d_ctx.FillRoundedRectangle(
-                    &D2D1_ROUNDED_RECT {
-                        rect: to_d2d_rect(chip_rect),
-                        radiusX: 6.0,
-                        radiusY: 6.0,
-                    },
-                    &self.brushes.brand_dynamic,
-                );
-                self.brushes.brand_dynamic.SetOpacity(0.95 * opacity);
-                self.draw_text(tag, &self.fmt_small_center, chip_rect, &self.brushes.brand_dynamic);
-                title_w = (text_w - chip_w - 8.0).max(40.0);
-            }
-
+            // Clean title on left + subtle timestamp on right.
+            let time_w = 40.0;
             self.draw_text(
-                &truncate_chars(&notif.title, 20),
+                &truncate_chars(&notif.title, 18),
                 &self.fmt_title,
-                Rect::from_xywh(text_left, pill.top + 12.0, title_w, 20.0),
+                Rect::from_xywh(text_left, pill.top + 7.5, (text_w - time_w).max(40.0), 18.0),
                 &self.brushes.white,
             );
+            self.brushes.muted.SetOpacity(0.45 * opacity);
+            self.draw_text(
+                &notif.time_label,
+                &self.fmt_small_right,
+                Rect::from_xywh(text_left + text_w - time_w, pill.top + 8.0, time_w, 16.0),
+                &self.brushes.muted,
+            );
+
+            // Subtle compact preview line beneath title.
+            self.brushes.muted.SetOpacity(0.66 * opacity);
             let sub = if notif.body.is_empty() {
-                format!("{} · {}", notif.app.display_name, notif.time_label)
+                notif.app.display_name.clone()
             } else {
                 notif.body.clone()
             };
             self.draw_text(
-                &truncate_chars(&sub, 28),
+                &truncate_chars(&sub, 26),
                 &self.fmt_subtitle,
-                Rect::from_xywh(text_left, pill.top + 34.0, text_w, 18.0),
+                Rect::from_xywh(text_left, pill.top + 25.5, text_w, 17.0),
                 &self.brushes.muted,
             );
 
+            // If multiple notifications are queued, show only a tiny refined breathing dot on the far right.
             if state.notifications.len() > 1 {
-                let badge = Rect::from_xywh(pill.right - 34.0, pill.top + 24.0, 20.0, 18.0);
+                let dot_x = pill.right - 14.0;
+                let dot_r = 2.6;
                 self.brushes
                     .brand_dynamic
                     .SetColor(&hex(notif.app.accent_rgb, 1.0));
-                self.brushes.brand_dynamic.SetOpacity(0.92 * opacity);
+                self.brushes.brand_dynamic.SetOpacity(0.9 * opacity);
                 self.d2d_ctx.FillRoundedRectangle(
                     &D2D1_ROUNDED_RECT {
-                        rect: to_d2d_rect(badge),
-                        radiusX: 9.0,
-                        radiusY: 9.0,
+                        rect: to_d2d_rect(Rect::from_xywh(
+                            dot_x - dot_r,
+                            cy - dot_r,
+                            dot_r * 2.0,
+                            dot_r * 2.0,
+                        )),
+                        radiusX: dot_r,
+                        radiusY: dot_r,
                     },
                     &self.brushes.brand_dynamic,
-                );
-                self.draw_text(
-                    &format!("{}", state.notifications.len()),
-                    &self.fmt_small_center,
-                    badge,
-                    &self.brushes.white,
                 );
             }
         }
@@ -1038,6 +968,7 @@ impl Renderer {
         }
     }
 
+    /// Scheme A: Minimalist frameless expanded notification card with subtle vector controls & iOS page dots.
     unsafe fn draw_expanded_notification(&self, state: &IslandState, pill: Rect, opacity: f32) {
         unsafe {
             let btns = expanded_buttons(pill);
@@ -1045,13 +976,13 @@ impl Renderer {
                 self.draw_expanded_status(state, pill, opacity);
                 return;
             };
-            self.brushes.white.SetOpacity(opacity);
-            self.brushes.muted.SetOpacity(opacity);
-            self.brushes.surface.SetOpacity(opacity);
+            self.brushes.white.SetOpacity(0.96 * opacity);
+            self.brushes.muted.SetOpacity(0.62 * opacity);
+            self.brushes.subtle.SetOpacity(0.45 * opacity);
             self.brushes
                 .brand_dynamic
                 .SetColor(&hex(notif.app.accent_rgb, 1.0));
-            self.brushes.brand_dynamic.SetOpacity(opacity);
+            self.brushes.brand_dynamic.SetOpacity(0.9 * opacity);
 
             let total = state.notifications.len();
             let header = match &notif.tag {
@@ -1059,93 +990,107 @@ impl Renderer {
                 None => format!("{} · {}", notif.app.display_name, notif.time_label),
             };
             let header_w = if total > 1 {
-                pill.width() - 178.0
+                pill.width() - 108.0
             } else {
-                pill.width() - 110.0
+                pill.width() - 78.0
             };
-            // Subtle app accent dot + app header.
+
+            // Quiet brand micro-dot + app name header.
             self.d2d_ctx.FillRoundedRectangle(
                 &D2D1_ROUNDED_RECT {
-                    rect: to_d2d_rect(Rect::from_xywh(pill.left + 20.0, pill.top + 21.5, 6.0, 6.0)),
-                    radiusX: 3.0,
-                    radiusY: 3.0,
+                    rect: to_d2d_rect(Rect::from_xywh(pill.left + 18.0, pill.top + 20.5, 5.0, 5.0)),
+                    radiusX: 2.5,
+                    radiusY: 2.5,
                 },
                 &self.brushes.brand_dynamic,
             );
+            self.brushes.muted.SetOpacity(0.58 * opacity);
             self.draw_text(
-                &truncate_chars(&header, 22),
+                &truncate_chars(&header, 24),
                 &self.fmt_small,
-                Rect::from_xywh(pill.left + 31.0, pill.top + 13.0, header_w, 22.0),
-                &self.brushes.brand_dynamic,
+                Rect::from_xywh(pill.left + 28.0, pill.top + 12.0, header_w, 22.0),
+                &self.brushes.muted,
             );
 
+            // Frameless minimalist top-right icon buttons (double-check clear-all + crisp X dismiss).
+            self.brushes.muted.SetOpacity(0.55 * opacity);
             if total > 1 {
-                self.d2d_ctx.FillRoundedRectangle(
-                    &D2D1_ROUNDED_RECT {
-                        rect: to_d2d_rect(btns.clear_all),
-                        radiusX: 10.0,
-                        radiusY: 10.0,
-                    },
-                    &self.brushes.surface,
-                );
-                self.draw_text(
-                    "全部清空",
-                    &self.fmt_small_center,
-                    btns.clear_all,
-                    &self.brushes.muted,
-                );
+                self.draw_clear_all_icon(btns.clear_all, &self.brushes.muted);
             }
+            self.draw_close_icon(btns.dismiss, &self.brushes.muted);
 
-            self.d2d_ctx.FillRoundedRectangle(
-                &D2D1_ROUNDED_RECT {
-                    rect: to_d2d_rect(btns.dismiss),
-                    radiusX: 10.0,
-                    radiusY: 10.0,
-                },
-                &self.brushes.surface,
-            );
-            self.draw_text("关闭", &self.fmt_small_center, btns.dismiss, &self.brushes.white);
-
-            // Brand squircle badge on the left of the message body.
-            let badge_rect = Rect::from_xywh(pill.left + 20.0, pill.top + 44.0, 42.0, 42.0);
+            // Clean icon + spacious typography.
+            let badge_rect = Rect::from_xywh(pill.left + 18.0, pill.top + 41.0, 38.0, 38.0);
             self.draw_app_badge(&notif.app, notif.logo_id, badge_rect, opacity);
 
             let text_left = badge_rect.right + 12.0;
             let text_w = (pill.right - 20.0 - text_left).max(80.0);
             self.draw_text(
-                &truncate_chars(&notif.title, 20),
+                &truncate_chars(&notif.title, 22),
                 &self.fmt_title,
-                Rect::from_xywh(text_left, pill.top + 42.0, text_w, 22.0),
+                Rect::from_xywh(text_left, pill.top + 39.0, text_w, 21.0),
                 &self.brushes.white,
             );
+            self.brushes.muted.SetOpacity(0.68 * opacity);
             self.draw_text(
-                &truncate_chars(&notif.body, 56),
+                &truncate_chars(&notif.body, 54),
                 &self.fmt_body_wrap,
-                Rect::from_xywh(text_left, pill.top + 66.0, text_w, 34.0),
+                Rect::from_xywh(text_left, pill.top + 61.0, text_w, 34.0),
                 &self.brushes.muted,
             );
 
+            // Minimal iOS-style page dots + subtle chevrons when multiple messages exist.
             if total > 1 {
                 let idx = state.selected_notif_index.min(total - 1);
                 let prev_brush = if idx > 0 {
-                    &self.brushes.white
+                    self.brushes.muted.SetOpacity(0.75 * opacity);
+                    &self.brushes.muted
                 } else {
-                    &self.brushes.subtle
-                };
-                let next_brush = if idx + 1 < total {
-                    &self.brushes.white
-                } else {
+                    self.brushes.subtle.SetOpacity(0.35 * opacity);
                     &self.brushes.subtle
                 };
                 self.draw_chevron_icon(btns.notif_prev, false, prev_brush);
+
+                let next_brush = if idx + 1 < total {
+                    self.brushes.muted.SetOpacity(0.75 * opacity);
+                    &self.brushes.muted
+                } else {
+                    self.brushes.subtle.SetOpacity(0.35 * opacity);
+                    &self.brushes.subtle
+                };
                 self.draw_chevron_icon(btns.notif_next, true, next_brush);
+
+                // Draw up to 5 sleek dots centered between the chevrons.
+                let visible_dots = total.min(5);
+                let active_dot = if total <= 5 {
+                    idx
+                } else {
+                    (idx * 4) / (total - 1)
+                };
                 let cx = (pill.left + pill.right) * 0.5;
-                self.draw_text(
-                    &format!("{} / {}", idx + 1, total),
-                    &self.fmt_small_center,
-                    Rect::from_xywh(cx - 26.0, pill.bottom - 31.0, 52.0, 22.0),
-                    &self.brushes.muted,
-                );
+                let dy = pill.bottom - 18.0;
+                let spacing = 9.0;
+                let start_x = cx - ((visible_dots - 1) as f32 * spacing) * 0.5;
+                for d in 0..visible_dots {
+                    let dx = start_x + d as f32 * spacing;
+                    let is_active = d == active_dot;
+                    let r = if is_active { 2.6 } else { 2.0 };
+                    let brush = if is_active {
+                        self.brushes.white.SetOpacity(0.92 * opacity);
+                        &self.brushes.white
+                    } else {
+                        self.brushes.subtle.SetOpacity(0.55 * opacity);
+                        &self.brushes.subtle
+                    };
+                    self.d2d_ctx.FillRoundedRectangle(
+                        &D2D1_ROUNDED_RECT {
+                            rect: to_d2d_rect(Rect::from_xywh(dx - r, dy - r, r * 2.0, r * 2.0)),
+                            radiusX: r,
+                            radiusY: r,
+                        },
+                        brush,
+                    );
+                }
             }
         }
     }
@@ -1216,17 +1161,46 @@ impl Renderer {
                 &self.brushes.subtle,
             );
 
-            let status_brush = match state.notif_status {
-                NotificationAccessStatus::Active => &self.brushes.accent_green,
-                NotificationAccessStatus::NeedsPackageIdentity
-                | NotificationAccessStatus::PermissionDenied => &self.brushes.accent_yellow,
-                _ => &self.brushes.muted,
-            };
+            let (footer_text, footer_brush): (String, &ID2D1SolidColorBrush) =
+                match &state.update_state {
+                    UpdateState::Available(info) => {
+                        self.brushes.brand_dynamic.SetColor(&hex(0x38BDF8, 1.0));
+                        self.brushes.brand_dynamic.SetOpacity(opacity);
+                        (
+                            format!("发现新版本 {} · 点击立即更新", info.version),
+                            &self.brushes.brand_dynamic,
+                        )
+                    }
+                    UpdateState::Downloading(ver) => {
+                        self.brushes.brand_dynamic.SetColor(&hex(0x38BDF8, 1.0));
+                        self.brushes.brand_dynamic.SetOpacity(opacity);
+                        (format!("正在下载更新 {ver}…"), &self.brushes.brand_dynamic)
+                    }
+                    UpdateState::Checking => ("正在检查更新…".to_string(), &self.brushes.muted),
+                    UpdateState::UpToDate => (
+                        format!("已是最新版本 v{}", crate::updater::CURRENT_VERSION),
+                        &self.brushes.accent_green,
+                    ),
+                    UpdateState::Failed(err) => {
+                        (format!("检查更新失败：{err}"), &self.brushes.accent_yellow)
+                    }
+                    UpdateState::Idle => {
+                        let status_brush = match state.notif_status {
+                            NotificationAccessStatus::Active => &self.brushes.accent_green,
+                            NotificationAccessStatus::NeedsPackageIdentity
+                            | NotificationAccessStatus::PermissionDenied => {
+                                &self.brushes.accent_yellow
+                            }
+                            _ => &self.brushes.muted,
+                        };
+                        (state.notif_status.label().to_string(), status_brush)
+                    }
+                };
             self.draw_text(
-                state.notif_status.label(),
+                &footer_text,
                 &self.fmt_small,
                 Rect::from_xywh(pill.left + 22.0, pill.top + 81.0, pill.width() - 44.0, 20.0),
-                status_brush,
+                footer_brush,
             );
         }
     }
@@ -1400,6 +1374,48 @@ impl Renderer {
                 },
                 brush,
             );
+        }
+    }
+
+    unsafe fn draw_close_icon(&self, rect: Rect, brush: &ID2D1SolidColorBrush) {
+        let cx = (rect.left + rect.right) * 0.5;
+        let cy = (rect.top + rect.bottom) * 0.5;
+        let d = 3.6;
+        unsafe {
+            self.d2d_ctx.DrawLine(
+                Vector2 { x: cx - d, y: cy - d },
+                Vector2 { x: cx + d, y: cy + d },
+                brush,
+                1.5,
+                None,
+            );
+            self.d2d_ctx.DrawLine(
+                Vector2 { x: cx + d, y: cy - d },
+                Vector2 { x: cx - d, y: cy + d },
+                brush,
+                1.5,
+                None,
+            );
+        }
+    }
+
+    unsafe fn draw_clear_all_icon(&self, rect: Rect, brush: &ID2D1SolidColorBrush) {
+        let cx = (rect.left + rect.right) * 0.5;
+        let cy = (rect.top + rect.bottom) * 0.5;
+        // Minimal double-check mark icon (clear all read).
+        unsafe {
+            for offset in [-2.4f32, 2.0f32] {
+                let x0 = cx + offset - 3.0;
+                let y0 = cy + 0.2;
+                let xm = cx + offset - 0.8;
+                let ym = cy + 2.8;
+                let x1 = cx + offset + 3.4;
+                let y1 = cy - 2.6;
+                self.d2d_ctx
+                    .DrawLine(Vector2 { x: x0, y: y0 }, Vector2 { x: xm, y: ym }, brush, 1.4, None);
+                self.d2d_ctx
+                    .DrawLine(Vector2 { x: xm, y: ym }, Vector2 { x: x1, y: y1 }, brush, 1.4, None);
+            }
         }
     }
 

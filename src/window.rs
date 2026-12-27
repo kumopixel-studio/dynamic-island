@@ -14,7 +14,8 @@ use windows::Win32::System::Threading::INFINITE;
 use windows::Win32::UI::Controls::WM_MOUSELEAVE;
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetLastInputInfo, LASTINPUTINFO, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent,
+    GetAsyncKeyState, GetLastInputInfo, LASTINPUTINFO, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent,
+    VK_LBUTTON, VK_RBUTTON,
 };
 use windows::Win32::UI::Shell::{
     NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NOTIFYICONDATAW, Shell_NotifyIconW,
@@ -32,7 +33,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WNDCLASSW, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
     WS_POPUP, GWLP_USERDATA,
 };
-use windows::core::{PCWSTR, Result, w};
+use windows::core::{HSTRING, PCWSTR, Result, w};
 
 use crate::media::{MediaCommand, MediaEvent, MediaWorker, spawn_media_worker};
 use crate::notifications::{
@@ -42,11 +43,15 @@ use crate::renderer::Renderer;
 use crate::spring::{CANVAS_H, CANVAS_W, HitAction};
 use crate::state::IslandState;
 use crate::system::query_system_snapshot;
+use crate::updater::{
+    CURRENT_VERSION, UpdateCommand, UpdateEvent, UpdateState, UpdaterWorker, spawn_updater_worker,
+};
 
 const TIMER_SYSTEM_ID: usize = 2;
 const WM_TRAY_ICON: u32 = WM_APP + 1;
 const WM_MEDIA_UPDATE: u32 = WM_APP + 2;
 const WM_NOTIF_UPDATE: u32 = WM_APP + 3;
+const WM_APP_UPDATE: u32 = WM_APP + 4;
 
 const MENU_TOGGLE_EXPAND: usize = 1001;
 const MENU_CLEAR_NOTIFS: usize = 1002;
@@ -55,6 +60,7 @@ const MENU_OPEN_FOCUS_SETTINGS: usize = 1004;
 const MENU_RETRY_NOTIF_ACCESS: usize = 1005;
 const MENU_AUTO_HIDE_FS: usize = 1006;
 const MENU_MEDIA_TRACK: usize = 1007;
+const MENU_CHECK_UPDATE: usize = 1008;
 const MENU_EXIT: usize = 1099;
 
 const HOVER_LEAVE_DEBOUNCE: Duration = Duration::from_millis(110);
@@ -66,14 +72,46 @@ struct AppData {
     renderer: Renderer,
     media: MediaWorker,
     notifs: NotificationWorker,
+    updater: UpdaterWorker,
     last_frame: Instant,
     needs_render: bool,
     tracking_leave: bool,
     hover_leave_deadline: Option<Instant>,
+    prev_mouse_down: bool,
     quitting: bool,
 }
 
 impl AppData {
+    fn check_outside_click_collapse(&mut self, now: Instant) {
+        let down = unsafe {
+            (GetAsyncKeyState(VK_LBUTTON.0 as i32) as u16 & 0x8000) != 0
+                || (GetAsyncKeyState(VK_RBUTTON.0 as i32) as u16 & 0x8000) != 0
+        };
+        let just_pressed = down && !self.prev_mouse_down;
+        self.prev_mouse_down = down;
+
+        if !just_pressed {
+            return;
+        }
+        let open = self.state.hovered
+            || self.state.pinned_expanded
+            || self.state.has_active_banner(now);
+        if !open {
+            return;
+        }
+
+        let mut cur = POINT::default();
+        if unsafe { GetCursorPos(&mut cur) }.is_err() {
+            return;
+        }
+        let (dx, dy) = self.screen_to_dip(cur);
+        if self.state.hit_test(dx, dy, now) == HitAction::None {
+            self.hover_leave_deadline = None;
+            if self.state.collapse_immediately(now) {
+                self.needs_render = true;
+            }
+        }
+    }
     fn sample_global_interaction(&mut self) {
         let mut cur = POINT::default();
         if unsafe { GetCursorPos(&mut cur) }.is_err() {
@@ -182,6 +220,14 @@ impl AppData {
             HitAction::OpenNotificationSettings => {
                 open_windows_uri(self.hwnd, w!("ms-settings:notifications"));
             }
+            HitAction::InstallUpdate => {
+                if let UpdateState::Available(info) = self.state.update_state.clone() {
+                    let _ = self
+                        .updater
+                        .tx_cmd
+                        .send(UpdateCommand::DownloadAndInstall(info));
+                }
+            }
             HitAction::SwitchTab => {
                 self.state.prefer_notifications_tab = !self.state.prefer_notifications_tab;
             }
@@ -216,6 +262,26 @@ impl AppData {
                 }
             }
             changed = true;
+        }
+        if changed {
+            self.mark_dirty(now);
+        }
+    }
+
+    fn drain_updater_events(&mut self) {
+        let mut changed = false;
+        let now = Instant::now();
+        while let Ok(ev) = self.updater.rx_event.try_recv() {
+            match ev {
+                UpdateEvent::StateChanged(new_state) => {
+                    self.state.update_state = new_state;
+                    changed = true;
+                }
+                UpdateEvent::ReadyToRestart => unsafe {
+                    let _ = DestroyWindow(self.hwnd);
+                    return;
+                },
+            }
         }
         if changed {
             self.mark_dirty(now);
@@ -270,6 +336,15 @@ impl AppData {
             };
             let _ = AppendMenuW(menu, media_flags, MENU_MEDIA_TRACK, w!("追踪媒体播放"));
 
+            let update_label = match &self.state.update_state {
+                UpdateState::Available(info) => format!("立即更新到 {}", info.version),
+                UpdateState::Downloading(ver) => format!("正在下载更新 {ver}…"),
+                UpdateState::Checking => "正在检查更新…".to_string(),
+                _ => format!("检查更新 (v{CURRENT_VERSION})"),
+            };
+            let update_label_w = HSTRING::from(update_label);
+            let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
+            let _ = AppendMenuW(menu, MF_STRING, MENU_CHECK_UPDATE, &update_label_w);
             let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
             let _ = AppendMenuW(menu, MF_STRING, MENU_EXIT, w!("退出"));
 
@@ -315,6 +390,22 @@ impl AppData {
                 MENU_MEDIA_TRACK => {
                     self.state.media_tracking_enabled = !self.state.media_tracking_enabled;
                     self.mark_dirty(now);
+                }
+                MENU_CHECK_UPDATE => {
+                    match self.state.update_state.clone() {
+                        UpdateState::Available(info) => {
+                            let _ = self
+                                .updater
+                                .tx_cmd
+                                .send(UpdateCommand::DownloadAndInstall(info));
+                        }
+                        UpdateState::Downloading(_) | UpdateState::Checking => {}
+                        _ => {
+                            self.state.pinned_expanded = true;
+                            let _ = self.updater.tx_cmd.send(UpdateCommand::CheckNow);
+                            self.mark_dirty(now);
+                        }
+                    }
                 }
                 MENU_EXIT => {
                     let _ = DestroyWindow(self.hwnd);
@@ -366,6 +457,7 @@ pub fn run() -> Result<()> {
 
         let media = spawn_media_worker(hwnd.0 as isize, WM_MEDIA_UPDATE);
         let notifs = spawn_notification_worker(hwnd.0 as isize, WM_NOTIF_UPDATE);
+        let updater = spawn_updater_worker(hwnd.0 as isize, WM_APP_UPDATE);
 
         let app = Box::new(AppData {
             hwnd,
@@ -374,10 +466,12 @@ pub fn run() -> Result<()> {
             renderer,
             media,
             notifs,
+            updater,
             last_frame: now,
             needs_render: true,
             tracking_leave: false,
             hover_leave_deadline: None,
+            prev_mouse_down: false,
             quitting: false,
         });
         let app_ptr = Box::into_raw(app);
@@ -428,9 +522,19 @@ pub fn run() -> Result<()> {
                 }
             }
 
+            // Always poll outside clicks when expanded/banner is visible so clicking anywhere collapses snappily.
+            app_ref.check_outside_click_collapse(now);
+
             let animating = app_ref.needs_render || app_ref.state.needs_animation(now);
+            let open_needs_click_poll = app_ref.state.hovered
+                || app_ref.state.pinned_expanded
+                || app_ref.state.has_active_banner(now);
             let idle_wakeup = if !animating {
-                app_ref.state.next_idle_wakeup(now)
+                if open_needs_click_poll {
+                    Some(Duration::from_millis(24))
+                } else {
+                    app_ref.state.next_idle_wakeup(now)
+                }
             } else {
                 None
             };
@@ -439,7 +543,7 @@ pub fn run() -> Result<()> {
                 (false, Some(deadline), _) => deadline
                     .saturating_duration_since(now)
                     .as_millis()
-                    .clamp(1, 200) as u32,
+                    .clamp(1, 24) as u32,
                 (false, None, Some(dur)) => dur.as_millis().clamp(16, 6000) as u32,
                 (false, None, None) => INFINITE,
             };
@@ -468,11 +572,16 @@ pub fn run() -> Result<()> {
                 let _ = app_ref.renderer.render(&app_ref.state, frame_now);
                 app_ref.needs_render = false;
             } else if wait_res == windows::Win32::Foundation::WAIT_TIMEOUT && !animating {
-                // Wake up calmly to trigger the Grok Bot blink animation.
+                // Check outside clicks immediately on timeout wakeup, and drive Grok Bot blink if due.
                 let wake_now = Instant::now();
-                app_ref.state.step(0.008, wake_now);
-                app_ref.last_frame = wake_now;
-                app_ref.needs_render = true;
+                app_ref.check_outside_click_collapse(wake_now);
+                if !app_ref.needs_render {
+                    app_ref.state.step(0.008, wake_now);
+                    if app_ref.state.needs_animation(wake_now) {
+                        app_ref.last_frame = wake_now;
+                        app_ref.needs_render = true;
+                    }
+                }
             } else if animating {
                 // Keep last_frame fresh if woken by input or timeout.
                 app_ref.last_frame = Instant::now();
@@ -630,6 +739,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         }
         WM_NOTIF_UPDATE => {
             app.drain_notif_events();
+            LRESULT(0)
+        }
+        WM_APP_UPDATE => {
+            app.drain_updater_events();
             LRESULT(0)
         }
         WM_TRAY_ICON => {

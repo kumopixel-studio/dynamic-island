@@ -103,6 +103,7 @@ pub enum HitAction {
     PrevNotification,
     NextNotification,
     OpenNotificationSettings,
+    InstallUpdate,
     SwitchTab,
 }
 
@@ -132,10 +133,11 @@ pub fn expanded_buttons(pill: Rect) -> ExpandedButtons {
         prev: Rect::from_xywh(center_x - 56.0, btn_y, 32.0, 28.0),
         play_pause: Rect::from_xywh(center_x - 18.0, btn_y - 2.0, 36.0, 32.0),
         next: Rect::from_xywh(center_x + 24.0, btn_y, 32.0, 28.0),
-        dismiss: Rect::from_xywh(pill.right - 68.0, pill.top + 13.0, 50.0, 24.0),
-        clear_all: Rect::from_xywh(pill.right - 138.0, pill.top + 13.0, 64.0, 24.0),
-        notif_prev: Rect::from_xywh(center_x - 52.0, pill.bottom - 31.0, 28.0, 22.0),
-        notif_next: Rect::from_xywh(center_x + 24.0, pill.bottom - 31.0, 28.0, 22.0),
+        // Minimal frameless icon hit targets on top-right of expanded notification card.
+        dismiss: Rect::from_xywh(pill.right - 38.0, pill.top + 11.0, 24.0, 24.0),
+        clear_all: Rect::from_xywh(pill.right - 68.0, pill.top + 11.0, 24.0, 24.0),
+        notif_prev: Rect::from_xywh(center_x - 56.0, pill.bottom - 28.0, 26.0, 20.0),
+        notif_next: Rect::from_xywh(center_x + 30.0, pill.bottom - 28.0, 26.0, 20.0),
         status_footer: Rect::from_xywh(pill.left + 16.0, pill.top + 76.0, pill.width() - 32.0, 30.0),
         tab: Rect::from_xywh(pill.right - 46.0, pill.top + 14.0, 30.0, 22.0),
     }
