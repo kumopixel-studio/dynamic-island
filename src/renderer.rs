@@ -62,9 +62,18 @@ use crate::system::local_time_strings;
 const ICON_WECHAT: &[u8] = include_bytes!("../assets/apps/wechat.png");
 const ICON_QQ: &[u8] = include_bytes!("../assets/apps/qq.png");
 const ICON_ORCA: &[u8] = include_bytes!("../assets/apps/orca.png");
-const ICON_DISCORD: &[u8] = include_bytes!("../assets/apps/discord.png");
-const ICON_TELEGRAM: &[u8] = include_bytes!("../assets/apps/telegram.png");
 const ICON_FEISHU: &[u8] = include_bytes!("../assets/apps/feishu.png");
+const ICON_DINGTALK: &[u8] = include_bytes!("../assets/apps/dingtalk.png");
+const ICON_TELEGRAM: &[u8] = include_bytes!("../assets/apps/telegram.png");
+const ICON_DISCORD: &[u8] = include_bytes!("../assets/apps/discord.png");
+const ICON_SLACK: &[u8] = include_bytes!("../assets/apps/slack.png");
+const ICON_TEAMS: &[u8] = include_bytes!("../assets/apps/teams.png");
+const ICON_CODEX: &[u8] = include_bytes!("../assets/apps/codex.png");
+const ICON_VSCODE: &[u8] = include_bytes!("../assets/apps/vscode.png");
+const ICON_BROWSER: &[u8] = include_bytes!("../assets/apps/browser.png");
+const ICON_STEAM: &[u8] = include_bytes!("../assets/apps/steam.png");
+const ICON_MAIL: &[u8] = include_bytes!("../assets/apps/mail.png");
+const ICON_SYSTEM: &[u8] = include_bytes!("../assets/apps/system.png");
 
 const SWAP_CHAIN_FLAGS: DXGI_SWAP_CHAIN_FLAG = DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT;
 
@@ -1750,9 +1759,18 @@ unsafe fn load_builtin_icons(ctx: &ID2D1DeviceContext) -> HashMap<AppKind, ID2D1
         (AppKind::WeChat, ICON_WECHAT),
         (AppKind::QQ, ICON_QQ),
         (AppKind::Orca, ICON_ORCA),
-        (AppKind::Discord, ICON_DISCORD),
-        (AppKind::Telegram, ICON_TELEGRAM),
         (AppKind::Feishu, ICON_FEISHU),
+        (AppKind::DingTalk, ICON_DINGTALK),
+        (AppKind::Telegram, ICON_TELEGRAM),
+        (AppKind::Discord, ICON_DISCORD),
+        (AppKind::Slack, ICON_SLACK),
+        (AppKind::Teams, ICON_TEAMS),
+        (AppKind::Codex, ICON_CODEX),
+        (AppKind::VsCode, ICON_VSCODE),
+        (AppKind::Browser, ICON_BROWSER),
+        (AppKind::Steam, ICON_STEAM),
+        (AppKind::Mail, ICON_MAIL),
+        (AppKind::System, ICON_SYSTEM),
     ] {
         if let Some(img) = decode_image_bytes_to_pbgra(bytes)
             && let Some(bmp) = unsafe { create_d2d_bitmap(ctx, &img) }
