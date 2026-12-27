@@ -380,12 +380,8 @@ impl IslandState {
 
         let (w, h, r, exp) = match self.current_view(now) {
             IslandView::IdleCompact => {
-                if self.notifications.is_empty() {
-                    // Pure round Grok Bot orb.
-                    (44.0, 44.0, 22.0, 0.0)
-                } else {
-                    (82.0, 42.0, 21.0, 0.0)
-                }
+                // Always stay a pure sleek round Grok Bot orb (unread state uses an embedded micro-badge & rim tint).
+                (46.0, 46.0, 23.0, 0.0)
             }
             IslandView::MediaCompact => (236.0, 40.0, 20.0, 0.0),
             IslandView::NotificationBanner => (368.0, 66.0, 24.0, 0.5),

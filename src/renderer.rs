@@ -147,6 +147,7 @@ pub struct Renderer {
     fmt_body_wrap: IDWriteTextFormat,
     fmt_small: IDWriteTextFormat,
     fmt_small_center: IDWriteTextFormat,
+    fmt_micro_center: IDWriteTextFormat,
     fmt_small_right: IDWriteTextFormat,
     fmt_clock: IDWriteTextFormat,
 
@@ -240,6 +241,8 @@ impl Renderer {
             let fmt_small = make_format(&dwrite, 11.0, DWRITE_FONT_WEIGHT_MEDIUM)?;
             let fmt_small_center = make_format(&dwrite, 11.0, DWRITE_FONT_WEIGHT_MEDIUM)?;
             fmt_small_center.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER)?;
+            let fmt_micro_center = make_format(&dwrite, 9.5, DWRITE_FONT_WEIGHT_SEMI_BOLD)?;
+            fmt_micro_center.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER)?;
             let fmt_small_right = make_format(&dwrite, 11.0, DWRITE_FONT_WEIGHT_MEDIUM)?;
             fmt_small_right.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_TRAILING)?;
             let fmt_clock = make_format(&dwrite, 22.0, DWRITE_FONT_WEIGHT_SEMI_BOLD)?;
@@ -264,6 +267,7 @@ impl Renderer {
                 fmt_body_wrap,
                 fmt_small,
                 fmt_small_center,
+                fmt_micro_center,
                 fmt_small_right,
                 fmt_clock,
                 target_bmp: None,
@@ -525,6 +529,93 @@ impl Renderer {
                     radiusY: (radius - 0.5).max(1.0),
                 };
                 match view {
+                    IslandView::IdleCompact => {
+                        if let Some(notif) = state.selected_notification() {
+                            // Subtle brand-colored hairline rim tells you at a glance which app pinged.
+                            self.brushes
+                                .brand_dynamic
+                                .SetColor(&hex(notif.app.accent_rgb, 1.0));
+                            self.brushes.brand_dynamic.SetOpacity(0.52 * opacity);
+                            self.d2d_ctx.DrawRoundedRectangle(
+                                &border_rr,
+                                &self.brushes.brand_dynamic,
+                                1.15,
+                                None,
+                            );
+
+                            // Sleek iOS-style circular micro-badge nestled on the top-right rim of the orb
+                            // (drawn outside the clip layer with a dark #09090C cutout halo for crisp separation).
+                            let count = state.notifications.len();
+                            let bx = pill.right - 6.0;
+                            let by = pill.top + 6.0;
+                            let br = if count > 1 { 7.8 } else { 5.8 };
+
+                            // Cutout ring matching the obsidian orb fill.
+                            self.brushes.body.SetOpacity(opacity);
+                            self.d2d_ctx.FillRoundedRectangle(
+                                &D2D1_ROUNDED_RECT {
+                                    rect: to_d2d_rect(Rect::from_xywh(
+                                        bx - br - 2.0,
+                                        by - br - 2.0,
+                                        (br + 2.0) * 2.0,
+                                        (br + 2.0) * 2.0,
+                                    )),
+                                    radiusX: br + 2.0,
+                                    radiusY: br + 2.0,
+                                },
+                                &self.brushes.body,
+                            );
+
+                            // Brand-colored glowing dot / count pill.
+                            self.brushes
+                                .brand_dynamic
+                                .SetColor(&hex(notif.app.accent_rgb, 1.0));
+                            self.brushes.brand_dynamic.SetOpacity(opacity);
+                            self.d2d_ctx.FillRoundedRectangle(
+                                &D2D1_ROUNDED_RECT {
+                                    rect: to_d2d_rect(Rect::from_xywh(
+                                        bx - br,
+                                        by - br,
+                                        br * 2.0,
+                                        br * 2.0,
+                                    )),
+                                    radiusX: br,
+                                    radiusY: br,
+                                },
+                                &self.brushes.brand_dynamic,
+                            );
+
+                            if count > 1 {
+                                let label = if count > 9 {
+                                    "9+".to_string()
+                                } else {
+                                    count.to_string()
+                                };
+                                // Pick dark ink on bright accent colors (e.g. Orca cyan) for crisp legibility.
+                                let r = ((notif.app.accent_rgb >> 16) & 0xFF) as f32;
+                                let g = ((notif.app.accent_rgb >> 8) & 0xFF) as f32;
+                                let b = (notif.app.accent_rgb & 0xFF) as f32;
+                                let luma = 0.299 * r + 0.587 * g + 0.114 * b;
+                                let text_brush = if luma > 165.0 {
+                                    self.brushes.dark_ink.SetOpacity(opacity);
+                                    &self.brushes.dark_ink
+                                } else {
+                                    self.brushes.white.SetOpacity(opacity);
+                                    &self.brushes.white
+                                };
+                                self.draw_text(
+                                    &label,
+                                    &self.fmt_micro_center,
+                                    Rect::from_xywh(bx - br, by - br, br * 2.0, br * 2.0),
+                                    text_brush,
+                                );
+                            }
+                        } else {
+                            self.brushes.rim.SetOpacity(opacity);
+                            self.d2d_ctx
+                                .DrawRoundedRectangle(&border_rr, &self.brushes.rim, 0.85, None);
+                        }
+                    }
                     IslandView::NotificationBanner | IslandView::ExpandedNotification => {
                         if let Some(notif) = state.selected_notification() {
                             let pulse = if notif.priority == NotificationPriority::High {
@@ -633,18 +724,19 @@ impl Renderer {
         eye_scale_y: f32,
         gaze_x: f32,
         gaze_y: f32,
-        tint_rgb: u32,
+        eye_rgb: u32,
+        halo_rgb: u32,
         opacity: f32,
         happy: bool,
     ) {
         unsafe {
             let eye_w: f32 = 6.2;
-            let eye_h = (9.0 * eye_scale_y).max(1.8);
+            let eye_h = (9.2 * eye_scale_y).max(1.8);
             let eye_r = (eye_w * 0.5).min(eye_h * 0.5);
             let spacing = 7.4;
 
-            self.brushes.brand_dynamic.SetColor(&hex(tint_rgb, 1.0));
-            self.brushes.eye_glow.SetColor(&hex(tint_rgb, 0.24));
+            self.brushes.brand_dynamic.SetColor(&hex(eye_rgb, 1.0));
+            self.brushes.eye_glow.SetColor(&hex(halo_rgb, 0.28));
             self.brushes.brand_dynamic.SetOpacity(opacity);
             self.brushes.eye_glow.SetOpacity(opacity);
 
@@ -682,41 +774,26 @@ impl Renderer {
 
     unsafe fn draw_idle_compact(&self, state: &IslandState, pill: Rect, opacity: f32) {
         unsafe {
+            let cx = (pill.left + pill.right) * 0.5;
             let cy = (pill.top + pill.bottom) * 0.5;
             let combined_eye_y = state.eye_scale_y * state.eye_widen.value;
+            let breath = 0.5 + 0.5 * state.float_phase.sin();
             if let Some(notif) = state.selected_notification() {
-                let face_cx = pill.left + 26.0;
+                // Keep the exact pure centered circle & calm white eyes; tint only the soft eye halo
+                // with the app's brand color (the crisp micro-badge & rim carry the color cue).
                 self.draw_grok_bot_face(
-                    face_cx,
+                    cx,
                     cy,
                     combined_eye_y,
                     state.gaze_x.value,
                     state.gaze_y.value,
+                    0xF1F5F9,
                     notif.app.accent_rgb,
-                    opacity,
+                    opacity * (0.94 + 0.06 * breath),
                     false,
                 );
-
-                let badge = format!("{}", state.notifications.len());
-                self.brushes
-                    .brand_dynamic
-                    .SetColor(&hex(notif.app.accent_rgb, 1.0));
-                self.brushes.brand_dynamic.SetOpacity(0.95 * opacity);
-                self.brushes.white.SetOpacity(opacity);
-                let br = Rect::from_xywh(pill.right - 30.0, cy - 10.5, 22.0, 21.0);
-                self.d2d_ctx.FillRoundedRectangle(
-                    &D2D1_ROUNDED_RECT {
-                        rect: to_d2d_rect(br),
-                        radiusX: 10.5,
-                        radiusY: 10.5,
-                    },
-                    &self.brushes.brand_dynamic,
-                );
-                self.draw_text(&badge, &self.fmt_small_center, br, &self.brushes.white);
             } else {
                 // Pure floating flat round Grok Bot orb!
-                let cx = (pill.left + pill.right) * 0.5;
-                let breath = 0.5 + 0.5 * state.float_phase.sin();
                 let eye_tint = match state.mood {
                     BotMood::Sleepy => 0x94A3B8,
                     BotMood::Calm if state.system.charging => 0x6EE7B7,
@@ -728,6 +805,7 @@ impl Renderer {
                     combined_eye_y,
                     state.gaze_x.value,
                     state.gaze_y.value,
+                    eye_tint,
                     eye_tint,
                     opacity * (0.92 + 0.08 * breath),
                     state.system.charging,
@@ -2085,6 +2163,14 @@ mod tests {
             renderer.render(&state, now).expect("render orca ripple");
             save_frame(&renderer, &out_dir.join("04-orca.bgra"));
 
+            // 4b. Unread compact round orb (STILL circular with embedded micro-badge & rim tint!)
+            state.banner_until = None;
+            state.ripple_phase = 1.0;
+            state.hovered = false;
+            state.sync_targets(now);
+            settle(&mut renderer, &mut state, &mut now, 120);
+            save_frame(&renderer, &out_dir.join("07-orb-unread.bgra"));
+
             // 5. Expanded multi-notification card (‹ 1 / 3 ›)
             state.hovered = true;
             state.sync_targets(now);
@@ -2097,6 +2183,18 @@ mod tests {
             state.sync_targets(now);
             settle(&mut renderer, &mut state, &mut now, 100);
             save_frame(&renderer, &out_dir.join("06-expanded-status.bgra"));
+
+            // 8. Expanded media card
+            state.media.active = true;
+            state.media.playing = true;
+            state.media.title = "Midnight City".to_string();
+            state.media.artist = "M83 · Hurry Up, We're Dreaming".to_string();
+            state.media.progress = Some(0.58);
+            state.eq_phase = 1.2;
+            state.hovered = true;
+            state.sync_targets(now);
+            settle(&mut renderer, &mut state, &mut now, 100);
+            save_frame(&renderer, &out_dir.join("08-expanded-media.bgra"));
 
             let _ = DestroyWindow(hwnd);
             CoUninitialize();
