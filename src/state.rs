@@ -44,11 +44,11 @@ pub enum NotificationAccessStatus {
 impl NotificationAccessStatus {
     pub fn label(self) -> &'static str {
         match self {
-            Self::Checking => "Checking notification access...",
-            Self::Active => "System notifications active",
-            Self::NeedsPackageIdentity => "Notifications need Sparse Package",
-            Self::PermissionDenied => "Enable in Settings > Notifications",
-            Self::Unavailable => "Notification API unavailable",
+            Self::Checking => "正在检查系统通知权限…",
+            Self::Active => "系统通知监听已启用",
+            Self::NeedsPackageIdentity => "需注册稀疏包以监听系统通知（详见 README）",
+            Self::PermissionDenied => "请在 系统设置 → 通知 中开启权限",
+            Self::Unavailable => "当前系统不支持通知监听接口",
         }
     }
 }
@@ -123,13 +123,13 @@ impl IslandState {
             banner_until: None,
             next_demo_id: 900_000,
             eq_phase: 0.0,
-            // Slightly tighter initial width so startup feels like a subtle pop-in.
-            width: Spring::new(92.0, 290.0, 24.0),
-            height: Spring::new(26.0, 290.0, 24.0),
-            top: Spring::new(-44.0, 260.0, 23.0),
-            radius: Spring::new(13.0, 290.0, 24.0),
-            expand_t: Spring::new(0.0, 260.0, 26.0),
-            opacity: Spring::new(0.0, 220.0, 24.0),
+            // Tuned spring constants for crisp, Apple-like fluid morphing without jitter.
+            width: Spring::new(104.0, 320.0, 29.0),
+            height: Spring::new(30.0, 320.0, 29.0),
+            top: Spring::new(-44.0, 260.0, 26.0),
+            radius: Spring::new(15.0, 320.0, 29.0),
+            expand_t: Spring::new(0.0, 280.0, 28.0),
+            opacity: Spring::new(0.0, 240.0, 26.0),
         }
     }
 
@@ -152,9 +152,9 @@ impl IslandState {
         self.push_notification(
             NotificationItem {
                 id,
-                app_name: "Dynamic Island".to_string(),
-                title: "Welcome to Dynamic Island".to_string(),
-                body: "Hover or click to expand. Press Dismiss to clear.".to_string(),
+                app_name: "灵动岛".to_string(),
+                title: "欢迎使用灵动岛".to_string(),
+                body: "悬停或点击即可展开，点击右上角「关闭」清除通知。".to_string(),
                 is_demo: true,
             },
             now,
@@ -329,7 +329,7 @@ pub fn truncate_chars(text: &str, max_chars: usize) -> String {
     let mut chars = text.chars();
     let collected: String = chars.by_ref().take(max_chars).collect();
     if chars.next().is_some() {
-        format!("{collected}...")
+        format!("{collected}…")
     } else {
         collected
     }
@@ -370,7 +370,7 @@ mod tests {
 
     #[test]
     fn truncate_handles_cjk_safely() {
-        assert_eq!(truncate_chars("你好世界欢迎使用", 4), "你好世界...");
+        assert_eq!(truncate_chars("你好世界欢迎使用", 4), "你好世界…");
         assert_eq!(truncate_chars("hi", 10), "hi");
     }
 }

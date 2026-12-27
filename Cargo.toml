@@ -19,6 +19,7 @@ features = [
     "ApplicationModel",
     "Foundation",
     "Foundation_Collections",
+    "Foundation_Numerics",
     "Media_Control",
     "Storage_Streams",
     "UI_Notifications",

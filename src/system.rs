@@ -64,14 +64,14 @@ pub fn local_time_strings() -> (String, String) {
     let st = unsafe { GetLocalTime() };
     let time = format!("{:02}:{:02}", st.wHour, st.wMinute);
     let weekday = match st.wDayOfWeek {
-        0 => "Sun",
-        1 => "Mon",
-        2 => "Tue",
-        3 => "Wed",
-        4 => "Thu",
-        5 => "Fri",
-        _ => "Sat",
+        0 => "周日",
+        1 => "周一",
+        2 => "周二",
+        3 => "周三",
+        4 => "周四",
+        5 => "周五",
+        _ => "周六",
     };
-    let date = format!("{weekday}, {:02}-{:02}", st.wMonth, st.wDay);
+    let date = format!("{}月{}日 {weekday}", st.wMonth, st.wDay);
     (time, date)
 }

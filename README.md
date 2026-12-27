@@ -41,9 +41,9 @@ cargo test
 cargo run --release
 ```
 
-The release binary is compiled as a single stripped executable (~254 KB) in `target\release\dynamic-island.exe`.
+The release binary is compiled as a single stripped executable (~258 KB) in `target\release\dynamic-island.exe`.
 
-> **Tip:** Right-click the tray icon and choose **Show Test Notification** to immediately preview the Dynamic Island notification banner and expanded view.
+> **Tip:** Right-click the tray icon and choose **发送测试通知** (Show Test Notification) to immediately preview the Dynamic Island notification banner and expanded view.
 
 ## Enabling Real Windows Toast Notifications (Sparse Package)
 

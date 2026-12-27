@@ -41,9 +41,9 @@ cargo test
 cargo run --release
 ```
 
-编译产物为单个精简 `.exe`（约 254 KB），位于 `target\release\dynamic-island.exe`。
+编译产物为单个精简 `.exe`（约 258 KB），位于 `target\release\dynamic-island.exe`。
 
-> **提示**：右键系统托盘图标 → **Show Test Notification**，无需配置稀疏包即可立即预览通知横幅与展开动画。
+> **提示**：右键系统托盘图标 → **发送测试通知**，无需配置稀疏包即可立即预览通知横幅与展开动画。
 
 ## 开启真实 Windows 系统通知监听（Sparse Package 稀疏包）
 

@@ -137,7 +137,7 @@ fn run_notif_loop(
                     .and_then(|a| a.DisplayInfo())
                     .and_then(|d| d.DisplayName())
                     .map(|s| s.to_string_lossy())
-                    .unwrap_or_else(|_| "System".to_string());
+                    .unwrap_or_else(|_| "系统".to_string());
 
                 let (title, body) = extract_toast_text(&notif);
                 if tx_event
@@ -178,11 +178,11 @@ fn extract_toast_text(notif: &windows::UI::Notifications::UserNotification) -> (
         });
 
     let Ok(binding) = binding else {
-        return ("Notification".to_string(), String::new());
+        return ("通知".to_string(), String::new());
     };
 
     let Ok(elements) = binding.GetTextElements() else {
-        return ("Notification".to_string(), String::new());
+        return ("通知".to_string(), String::new());
     };
 
     let count = elements.Size().unwrap_or(0);
@@ -207,7 +207,7 @@ fn extract_toast_text(notif: &windows::UI::Notifications::UserNotification) -> (
     }
 
     let title = if title.is_empty() {
-        "Notification".to_string()
+        "通知".to_string()
     } else {
         title
     };

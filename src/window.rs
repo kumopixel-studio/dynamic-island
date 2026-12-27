@@ -1,26 +1,31 @@
-//! Win32 frameless topmost composition window, dynamic hit-testing, timers, and tray icon.
+//! Win32 frameless topmost composition window with VSync-paced frame scheduling,
+//! dynamic click-through hit-testing, hover debounce, and Chinese tray menu.
 
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
-use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
-use windows::Win32::Graphics::Gdi::MonitorFromPoint;
-use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTOPRIMARY, MONITORINFO};
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WAIT_OBJECT_0, WPARAM};
+use windows::Win32::Graphics::Gdi::{
+    GetMonitorInfoW, MONITOR_DEFAULTTOPRIMARY, MONITORINFO, MonitorFromPoint, ScreenToClient,
+};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::Threading::INFINITE;
+use windows::Win32::UI::Controls::WM_MOUSELEAVE;
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::KeyboardAndMouse::{TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent};
 use windows::Win32::UI::Shell::{
     NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NOTIFYICONDATAW, Shell_NotifyIconW,
 };
-use windows::Win32::UI::Controls::WM_MOUSELEAVE;
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CW_USEDEFAULT, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu,
-    DestroyWindow, DispatchMessageW, GetCursorPos, GetMessageW, HTCLIENT, HTTRANSPARENT,
-    IDI_APPLICATION, KillTimer, LoadIconW, MF_CHECKED, MF_SEPARATOR, MF_STRING, MF_UNCHECKED,
-    MSG, PostQuitMessage, RegisterClassW, SW_SHOWNOACTIVATE, SetForegroundWindow, SetTimer,
-    SetWindowPos, ShowWindow, TPM_BOTTOMALIGN, TPM_LEFTALIGN, TrackPopupMenu, TranslateMessage,
-    WM_APP, WM_DESTROY, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_LBUTTONUP, WM_MOUSEMOVE,
-    WM_NCHITTEST, WM_RBUTTONUP, WM_TIMER, WNDCLASSW, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP,
-    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    DestroyWindow, DispatchMessageW, GetCursorPos, HTCLIENT, HTTRANSPARENT, IDI_APPLICATION,
+    KillTimer, LoadIconW, MF_CHECKED, MF_SEPARATOR, MF_STRING, MF_UNCHECKED, MSG,
+    MWMO_INPUTAVAILABLE, MsgWaitForMultipleObjectsEx, PM_REMOVE, PeekMessageW, PostQuitMessage,
+    QS_ALLINPUT, RegisterClassW, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOZORDER, SetForegroundWindow,
+    SetTimer, SetWindowLongPtrW, SetWindowPos, ShowWindow, TPM_BOTTOMALIGN, TPM_LEFTALIGN,
+    TPM_RETURNCMD, TrackPopupMenu, TranslateMessage, WM_APP, WM_DESTROY, WM_DISPLAYCHANGE,
+    WM_DPICHANGED, WM_LBUTTONUP, WM_MOUSEMOVE, WM_NCHITTEST, WM_QUIT, WM_RBUTTONUP, WM_TIMER,
+    WNDCLASSW, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+    WS_POPUP, GWLP_USERDATA,
 };
 use windows::core::{PCWSTR, Result, w};
 
@@ -33,7 +38,6 @@ use crate::spring::{CANVAS_H, CANVAS_W, HitAction};
 use crate::state::IslandState;
 use crate::system::query_system_snapshot;
 
-const TIMER_ANIM_ID: usize = 1;
 const TIMER_SYSTEM_ID: usize = 2;
 const WM_TRAY_ICON: u32 = WM_APP + 1;
 const WM_MEDIA_UPDATE: u32 = WM_APP + 2;
@@ -45,6 +49,8 @@ const MENU_AUTO_HIDE_FS: usize = 1003;
 const MENU_MEDIA_TRACK: usize = 1004;
 const MENU_EXIT: usize = 1099;
 
+const HOVER_LEAVE_DEBOUNCE: Duration = Duration::from_millis(110);
+
 struct AppData {
     hwnd: HWND,
     dpi: f32,
@@ -53,28 +59,16 @@ struct AppData {
     media: MediaWorker,
     notifs: NotificationWorker,
     last_frame: Instant,
-    anim_timer_active: bool,
+    needs_render: bool,
     tracking_leave: bool,
+    hover_leave_deadline: Option<Instant>,
+    quitting: bool,
 }
 
 impl AppData {
-    fn ensure_anim_timer(&mut self) {
-        if !self.anim_timer_active {
-            unsafe {
-                let _ = SetTimer(Some(self.hwnd), TIMER_ANIM_ID, 8, None);
-            }
-            self.last_frame = Instant::now();
-            self.anim_timer_active = true;
-        }
-    }
-
-    fn stop_anim_timer_if_idle(&mut self, now: Instant) {
-        if self.anim_timer_active && !self.state.needs_animation(now) {
-            unsafe {
-                let _ = KillTimer(Some(self.hwnd), TIMER_ANIM_ID);
-            }
-            self.anim_timer_active = false;
-        }
+    fn mark_dirty(&mut self, now: Instant) {
+        self.state.sync_targets(now);
+        self.needs_render = true;
     }
 
     fn position_top_center(&self) {
@@ -99,8 +93,7 @@ impl AppData {
                     y,
                     px_w,
                     px_h,
-                    windows::Win32::UI::WindowsAndMessaging::SWP_NOZORDER
-                        | windows::Win32::UI::WindowsAndMessaging::SWP_NOACTIVATE,
+                    SWP_NOZORDER | SWP_NOACTIVATE,
                 );
             }
         }
@@ -113,7 +106,7 @@ impl AppData {
 
     fn screen_to_dip(&self, mut pt: POINT) -> (f32, f32) {
         unsafe {
-            let _ = windows::Win32::Graphics::Gdi::ScreenToClient(self.hwnd, &mut pt);
+            let _ = ScreenToClient(self.hwnd, &mut pt);
         }
         self.client_px_to_dip(pt.x, pt.y)
     }
@@ -144,8 +137,7 @@ impl AppData {
             }
             HitAction::None => {}
         }
-        self.state.sync_targets(now);
-        self.ensure_anim_timer();
+        self.mark_dirty(now);
     }
 
     fn drain_media_events(&mut self) {
@@ -155,9 +147,7 @@ impl AppData {
             changed = true;
         }
         if changed {
-            let now = Instant::now();
-            self.state.sync_targets(now);
-            self.ensure_anim_timer();
+            self.mark_dirty(Instant::now());
         }
     }
 
@@ -172,8 +162,7 @@ impl AppData {
             changed = true;
         }
         if changed {
-            self.state.sync_targets(now);
-            self.ensure_anim_timer();
+            self.mark_dirty(now);
         }
     }
 
@@ -183,39 +172,37 @@ impl AppData {
                 return;
             };
             let expand_label = if self.state.pinned_expanded {
-                w!("Collapse Island")
+                w!("收起灵动岛")
             } else {
-                w!("Expand Island")
+                w!("展开灵动岛")
             };
             let _ = AppendMenuW(menu, MF_STRING, MENU_TOGGLE_EXPAND, expand_label);
-            let _ = AppendMenuW(
-                menu,
-                MF_STRING,
-                MENU_DEMO_NOTIF,
-                w!("Show Test Notification"),
-            );
+            let _ = AppendMenuW(menu, MF_STRING, MENU_DEMO_NOTIF, w!("发送测试通知"));
             let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
+
             let fs_flags = if self.state.auto_hide_fullscreen {
                 MF_STRING | MF_CHECKED
             } else {
                 MF_STRING | MF_UNCHECKED
             };
-            let _ = AppendMenuW(menu, fs_flags, MENU_AUTO_HIDE_FS, w!("Auto-hide in Fullscreen"));
+            let _ = AppendMenuW(menu, fs_flags, MENU_AUTO_HIDE_FS, w!("全屏时自动隐藏"));
+
             let media_flags = if self.state.media_tracking_enabled {
                 MF_STRING | MF_CHECKED
             } else {
                 MF_STRING | MF_UNCHECKED
             };
-            let _ = AppendMenuW(menu, media_flags, MENU_MEDIA_TRACK, w!("Track Media Playback"));
+            let _ = AppendMenuW(menu, media_flags, MENU_MEDIA_TRACK, w!("追踪媒体播放"));
+
             let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
-            let _ = AppendMenuW(menu, MF_STRING, MENU_EXIT, w!("Exit"));
+            let _ = AppendMenuW(menu, MF_STRING, MENU_EXIT, w!("退出"));
 
             let mut pt = POINT::default();
             let _ = GetCursorPos(&mut pt);
             let _ = SetForegroundWindow(self.hwnd);
             let cmd = TrackPopupMenu(
                 menu,
-                TPM_LEFTALIGN | TPM_BOTTOMALIGN | windows::Win32::UI::WindowsAndMessaging::TPM_RETURNCMD,
+                TPM_LEFTALIGN | TPM_BOTTOMALIGN | TPM_RETURNCMD,
                 pt.x,
                 pt.y,
                 Some(0),
@@ -228,22 +215,19 @@ impl AppData {
             match cmd.0 as usize {
                 MENU_TOGGLE_EXPAND => {
                     self.state.pinned_expanded = !self.state.pinned_expanded;
-                    self.state.sync_targets(now);
-                    self.ensure_anim_timer();
+                    self.mark_dirty(now);
                 }
                 MENU_DEMO_NOTIF => {
                     self.state.push_demo_notification(now);
-                    self.ensure_anim_timer();
+                    self.mark_dirty(now);
                 }
                 MENU_AUTO_HIDE_FS => {
                     self.state.auto_hide_fullscreen = !self.state.auto_hide_fullscreen;
-                    self.state.sync_targets(now);
-                    self.ensure_anim_timer();
+                    self.mark_dirty(now);
                 }
                 MENU_MEDIA_TRACK => {
                     self.state.media_tracking_enabled = !self.state.media_tracking_enabled;
-                    self.state.sync_targets(now);
-                    self.ensure_anim_timer();
+                    self.mark_dirty(now);
                 }
                 MENU_EXIT => {
                     let _ = DestroyWindow(self.hwnd);
@@ -271,12 +255,12 @@ pub fn run() -> Result<()> {
         let hwnd = CreateWindowExW(
             WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_NOREDIRECTIONBITMAP,
             class_name,
-            w!("Dynamic Island"),
+            w!("灵动岛"),
             WS_POPUP,
             CW_USEDEFAULT,
             CW_USEDEFAULT,
-            460,
-            168,
+            CANVAS_W as i32,
+            CANVAS_H as i32,
             None,
             None,
             Some(hinstance.into()),
@@ -284,12 +268,11 @@ pub fn run() -> Result<()> {
         )?;
 
         let dpi = GetDpiForWindow(hwnd).max(96) as f32;
-        let mut renderer = Renderer::new(hwnd, dpi)?;
+        let renderer = Renderer::new(hwnd, dpi)?;
         let mut state = IslandState::new();
         state.system = query_system_snapshot();
         let now = Instant::now();
         state.sync_targets(now);
-        let _ = renderer.render(&state, now);
 
         let media = spawn_media_worker(hwnd.0 as isize, WM_MEDIA_UPDATE);
         let notifs = spawn_notification_worker(hwnd.0 as isize, WM_NOTIF_UPDATE);
@@ -302,36 +285,99 @@ pub fn run() -> Result<()> {
             media,
             notifs,
             last_frame: now,
-            anim_timer_active: false,
+            needs_render: true,
             tracking_leave: false,
+            hover_leave_deadline: None,
+            quitting: false,
         });
         let app_ptr = Box::into_raw(app);
-        windows::Win32::UI::WindowsAndMessaging::SetWindowLongPtrW(
-            hwnd,
-            windows::Win32::UI::WindowsAndMessaging::GWLP_USERDATA,
-            app_ptr as isize,
-        );
+        SetWindowLongPtrW(hwnd, GWLP_USERDATA, app_ptr as isize);
 
         (*app_ptr).position_top_center();
+        // Ensure swapchain matches DPI after window is placed on primary monitor.
+        let placed_dpi = GetDpiForWindow(hwnd).max(96) as f32;
+        if (placed_dpi - (*app_ptr).dpi).abs() >= 0.5 {
+            (*app_ptr).dpi = placed_dpi;
+            let _ = (*app_ptr).renderer.resize_for_dpi(placed_dpi);
+        }
+
         add_tray_icon(hwnd);
         let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
-
-        // Start animation timer for startup pop-in and low-frequency system probe timer.
-        (*app_ptr).ensure_anim_timer();
         let _ = SetTimer(Some(hwnd), TIMER_SYSTEM_ID, 2000, None);
 
+        // VSync-paced frame loop via DXGI frame latency waitable object.
+        // Sleeps completely (0% CPU) when settled and idle.
+        let waitable = (*app_ptr).renderer.frame_waitable();
         let mut msg = MSG::default();
-        while GetMessageW(&mut msg, None, 0, 0).into() {
-            let _ = TranslateMessage(&msg);
-            DispatchMessageW(&msg);
+
+        while !(*app_ptr).quitting {
+            // Drain all queued window messages first so input stays ultra-responsive.
+            while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+                if msg.message == WM_QUIT {
+                    (*app_ptr).quitting = true;
+                    break;
+                }
+                let _ = TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+            if (*app_ptr).quitting {
+                break;
+            }
+
+            let app_ref = &mut *app_ptr;
+            let now = Instant::now();
+
+            // Check hover-leave debounce timer.
+            if let Some(deadline) = app_ref.hover_leave_deadline
+                && now >= deadline
+            {
+                app_ref.hover_leave_deadline = None;
+                if app_ref.state.hovered {
+                    app_ref.state.hovered = false;
+                    app_ref.mark_dirty(now);
+                }
+            }
+
+            let animating = app_ref.needs_render || app_ref.state.needs_animation(now);
+            let timeout_ms = match (animating, app_ref.hover_leave_deadline) {
+                (true, _) => 100,
+                (false, Some(deadline)) => deadline
+                    .saturating_duration_since(now)
+                    .as_millis()
+                    .clamp(1, 200) as u32,
+                (false, None) => INFINITE,
+            };
+
+            let wait_res = if animating {
+                let handles = [waitable];
+                MsgWaitForMultipleObjectsEx(
+                    Some(&handles),
+                    timeout_ms,
+                    QS_ALLINPUT,
+                    MWMO_INPUTAVAILABLE,
+                )
+            } else {
+                MsgWaitForMultipleObjectsEx(None, timeout_ms, QS_ALLINPUT, MWMO_INPUTAVAILABLE)
+            };
+
+            if wait_res == WAIT_OBJECT_0 && animating {
+                let frame_now = Instant::now();
+                let dt = frame_now
+                    .duration_since(app_ref.last_frame)
+                    .as_secs_f32()
+                    .clamp(0.001, 0.033);
+                app_ref.last_frame = frame_now;
+                app_ref.state.step(dt, frame_now);
+                let _ = app_ref.renderer.render(&app_ref.state, frame_now);
+                app_ref.needs_render = false;
+            } else if animating {
+                // Keep last_frame fresh if woken by input or timeout.
+                app_ref.last_frame = Instant::now();
+            }
         }
 
         remove_tray_icon(hwnd);
-        let _ = windows::Win32::UI::WindowsAndMessaging::SetWindowLongPtrW(
-            hwnd,
-            windows::Win32::UI::WindowsAndMessaging::GWLP_USERDATA,
-            0,
-        );
+        SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
         drop(Box::from_raw(app_ptr));
         Ok(())
     }
@@ -348,7 +394,7 @@ fn add_tray_icon(hwnd: HWND) {
             hIcon: LoadIconW(None, IDI_APPLICATION).unwrap_or_default(),
             ..Default::default()
         };
-        let tip: Vec<u16> = "Dynamic Island".encode_utf16().collect();
+        let tip: Vec<u16> = "灵动岛".encode_utf16().collect();
         let len = tip.len().min(nid.szTip.len() - 1);
         nid.szTip[..len].copy_from_slice(&tip[..len]);
         let _ = Shell_NotifyIconW(NIM_ADD, &nid);
@@ -369,10 +415,8 @@ fn remove_tray_icon(hwnd: HWND) {
 
 unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     let ptr = unsafe {
-        windows::Win32::UI::WindowsAndMessaging::GetWindowLongPtrW(
-            hwnd,
-            windows::Win32::UI::WindowsAndMessaging::GWLP_USERDATA,
-        ) as *mut AppData
+        windows::Win32::UI::WindowsAndMessaging::GetWindowLongPtrW(hwnd, GWLP_USERDATA)
+            as *mut AppData
     };
     if ptr.is_null() {
         return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) };
@@ -404,19 +448,19 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 }
                 app.tracking_leave = true;
             }
+            app.hover_leave_deadline = None;
             if !app.state.hovered {
                 app.state.hovered = true;
-                app.state.sync_targets(Instant::now());
-                app.ensure_anim_timer();
+                app.last_frame = Instant::now();
+                app.mark_dirty(app.last_frame);
             }
             LRESULT(0)
         }
         WM_MOUSELEAVE => {
             app.tracking_leave = false;
             if app.state.hovered {
-                app.state.hovered = false;
-                app.state.sync_targets(Instant::now());
-                app.ensure_anim_timer();
+                // Short debounce avoids flicker when cursor grazes the morphing edge.
+                app.hover_leave_deadline = Some(Instant::now() + HOVER_LEAVE_DEBOUNCE);
             }
             LRESULT(0)
         }
@@ -434,30 +478,17 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             LRESULT(0)
         }
         WM_TIMER => {
-            match wparam.0 {
-                TIMER_ANIM_ID => {
-                    let now = Instant::now();
-                    let dt = now.duration_since(app.last_frame).as_secs_f32();
-                    app.last_frame = now;
-                    app.state.step(dt, now);
-                    let _ = app.renderer.render(&app.state, now);
-                    app.stop_anim_timer_if_idle(now);
+            if wparam.0 == TIMER_SYSTEM_ID {
+                let prev_fs = app.state.system.fullscreen_active;
+                let prev_vol = app.state.system.volume_percent;
+                let prev_bat = app.state.system.battery_percent;
+                app.state.system = query_system_snapshot();
+                if prev_fs != app.state.system.fullscreen_active
+                    || prev_vol != app.state.system.volume_percent
+                    || prev_bat != app.state.system.battery_percent
+                {
+                    app.mark_dirty(Instant::now());
                 }
-                TIMER_SYSTEM_ID => {
-                    let prev_fs = app.state.system.fullscreen_active;
-                    let prev_vol = app.state.system.volume_percent;
-                    let prev_bat = app.state.system.battery_percent;
-                    app.state.system = query_system_snapshot();
-                    let now = Instant::now();
-                    if prev_fs != app.state.system.fullscreen_active
-                        || prev_vol != app.state.system.volume_percent
-                        || prev_bat != app.state.system.battery_percent
-                    {
-                        app.state.sync_targets(now);
-                        app.ensure_anim_timer();
-                    }
-                }
-                _ => {}
             }
             LRESULT(0)
         }
@@ -474,10 +505,8 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             if ev == WM_RBUTTONUP {
                 app.show_tray_menu();
             } else if ev == WM_LBUTTONUP {
-                let now = Instant::now();
                 app.state.pinned_expanded = !app.state.pinned_expanded;
-                app.state.sync_targets(now);
-                app.ensure_anim_timer();
+                app.mark_dirty(Instant::now());
             }
             LRESULT(0)
         }
@@ -486,16 +515,16 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             app.dpi = new_dpi.max(96.0);
             let _ = app.renderer.resize_for_dpi(app.dpi);
             app.position_top_center();
-            app.ensure_anim_timer();
+            app.mark_dirty(Instant::now());
             LRESULT(0)
         }
         WM_DISPLAYCHANGE => {
             app.position_top_center();
+            app.mark_dirty(Instant::now());
             LRESULT(0)
         }
         WM_DESTROY => {
             unsafe {
-                let _ = KillTimer(Some(hwnd), TIMER_ANIM_ID);
                 let _ = KillTimer(Some(hwnd), TIMER_SYSTEM_ID);
                 PostQuitMessage(0);
             }

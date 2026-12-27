@@ -44,7 +44,7 @@ impl Spring {
     }
 
     pub fn is_settled(&self) -> bool {
-        (self.value - self.target).abs() < 0.08 && self.velocity.abs() < 0.25
+        (self.value - self.target).abs() < 0.04 && self.velocity.abs() < 0.15
     }
 }
 
@@ -102,10 +102,10 @@ pub enum HitAction {
     SwitchTab,
 }
 
-/// Logical canvas dimensions in DIPs (large enough for expanded island + soft shadow).
-pub const CANVAS_W: f32 = 460.0;
-pub const CANVAS_H: f32 = 168.0;
-pub const TOP_MARGIN: f32 = 10.0;
+/// Logical canvas dimensions in DIPs (generous padding so GPU blur shadow never clips).
+pub const CANVAS_W: f32 = 468.0;
+pub const CANVAS_H: f32 = 180.0;
+pub const TOP_MARGIN: f32 = 14.0;
 
 /// Button layout rects inside an expanded pill rect.
 #[derive(Debug, Clone, Copy)]
