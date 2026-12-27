@@ -6,7 +6,7 @@
 
 <p align="center">
   An ultra-lightweight native <b>Dynamic Island</b> for Windows 10/11 built with <b>Rust</b> and <b><a href="https://github.com/microsoft/windows-rs">microsoft/windows-rs</a></b>.<br/>
-  Round Grok Bot orb · One-click OTP copy · Matte Bento cards · Zero WebView · Single executable.
+  Round Grok Bot orb · Android LAN sync · One-click OTP copy · Matte Bento cards · Zero WebView.
 </p>
 
 <p align="center">
@@ -32,6 +32,10 @@
 - **Unified open-source flat app icons & adapters**: 15 crisp rounded flat icons built from **Remix Icon / IconPark / Material Design Icons** (Apache-2.0) covering **WeChat, QQ, Orca, Feishu, DingTalk, Telegram, Discord, Slack, Teams, Codex, VS Code, Chrome/browsers, Steam, Mail, and System** — plus automatic Windows `AppInfo::DisplayInfo::GetLogo` fetching for every other installed app.
 - **Click-through outside the pill**: Dynamic `WM_NCHITTEST` hit-testing lets clicks outside the rounded pill pass straight through to apps underneath.
 - **Media playback (SMTC)**: Live track title, artist, album art thumbnail (decoded via WIC), animated equalizer bars, playback progress bar, and Previous / Play-Pause / Next controls.
+- **Android Phone LAN Notification Sync (Zero-Cloud + Open-Source Companion APK)**:
+  - Built-in pure-Rust LAN receiver (UDP `19421` auto-discovery + TCP `19420` 6-digit pairing token auth, restricted to private LAN / Tailscale IPs);
+  - Companion pure-Kotlin native Android app in [`android/`](./android/) (zero AndroidX, zero third-party deps, CI-signed release APK) with **one-tap Wi-Fi discovery**, **instant SMS OTP forwarding**, **default WeChat/QQ skip (no double popups)**, **per-app exclusion list**, and **phone battery ring** right inside the desktop Bento card;
+  - The same local `/v1/notify` endpoint also accepts **AI Agent hooks** (Orca / Claude Code / Codex) by sending `"source":"agent"`.
 - **OTP / Verification Code Auto-Extract & One-Click Copy**: Automatically detects 4–8 digit verification codes from SMS (via Windows Phone Link / KDE Connect), QQ, WeChat, or mail, renders crisp spaced tabular digits, and puts a one-click **Copy** pill right inside the capsule (flips to **Copied** and retracts).
 - **Click Notification to Jump Straight to App**: Clicking an expanded notification card activates its source window (QQ / WeChat / Orca / Feishu / Phone Link, etc.) and clears the alert automatically.
 - **Refract-Inspired Matte Bento Cards & Native HUD**:
@@ -69,8 +73,9 @@ src/
 
 Grab the latest release from [**GitHub Releases**](https://github.com/kumopixel-studio/dynamic-island/releases):
 
-- **`DynamicIsland-v0.3.0-x64-Setup.zip`** *(Recommended)*: Full installer with one-click `install.ps1` (installs to `%LOCALAPPDATA%\Programs\DynamicIsland`, registers the Sparse Package for all Windows notifications, and creates Desktop/Start Menu shortcuts). Includes `uninstall.ps1`.
-- **`DynamicIsland-v0.3.0-x64-portable.zip`**: Zero-install portable single executable for SMTC media controls, Grok Bot orb, volume/power HUD, system status, privacy indicators, fullscreen auto-hide, and auto-update checks.
+- **`DynamicIsland-v0.4.0-x64-Setup.zip`** *(Recommended)*: Full installer with `install.ps1` (registers Sparse Package for Windows notifications and adds Private-network firewall rules for LAN phone sync).
+- **`DynamicIsland-v0.4.0-x64-portable.zip`**: Zero-install portable single executable.
+- **`DynamicIsland-Bridge-v0.4.0.apk`** *(Android companion app)*: Built & signed automatically by GitHub Actions. Connect your Android phone to the same Wi-Fi, grant Notification Access, click **Auto-scan LAN**, enter the 6-digit pairing code from Tray → **手机同步 (Android)**, and enjoy live notifications, OTP copy, and phone battery sync.
 
 > Note: Production release builds contain **no** demo/test menu items.
 

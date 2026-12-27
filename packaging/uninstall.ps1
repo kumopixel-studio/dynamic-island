@@ -13,6 +13,9 @@ if ($pkg) {
     Remove-AppxPackage -Package $pkg.PackageFullName
 }
 
+Remove-NetFirewallRule -DisplayName "DynamicIsland-PhoneSync-TCP" -ErrorAction SilentlyContinue
+Remove-NetFirewallRule -DisplayName "DynamicIsland-PhoneSync-UDP" -ErrorAction SilentlyContinue
+
 $desktopLink = Join-Path ([Environment]::GetFolderPath("Desktop")) "灵动岛.lnk"
 $startLink = Join-Path ([Environment]::GetFolderPath("StartMenu")) "Programs\灵动岛.lnk"
 Remove-Item $desktopLink -Force

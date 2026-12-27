@@ -493,6 +493,7 @@ fn build_notification_item(
         logo_id,
         is_demo: false,
         is_flash_alert: false,
+        is_remote: false,
     }
 }
 

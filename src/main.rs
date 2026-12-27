@@ -4,6 +4,7 @@ mod apps;
 mod config;
 mod media;
 mod notifications;
+mod phone_sync;
 mod renderer;
 mod spring;
 mod state;

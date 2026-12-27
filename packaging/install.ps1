@@ -41,6 +41,14 @@ if (-not $existing) {
 Write-Host "正在注册 Sparse Package 通知身份..." -ForegroundColor Cyan
 Add-AppxPackage -Path (Join-Path $InstallDir "DynamicIsland.msix") -ExternalLocation $InstallDir -ForceApplicationShutdown
 
+Write-Host "正在配置局域网手机同步防火墙规则（仅专用网络）..." -ForegroundColor Cyan
+if (-not (Get-NetFirewallRule -DisplayName "DynamicIsland-PhoneSync-TCP" -ErrorAction SilentlyContinue)) {
+    New-NetFirewallRule -DisplayName "DynamicIsland-PhoneSync-TCP" -Direction Inbound -Action Allow -Protocol TCP -LocalPort 19420 -Profile Private | Out-Null
+}
+if (-not (Get-NetFirewallRule -DisplayName "DynamicIsland-PhoneSync-UDP" -ErrorAction SilentlyContinue)) {
+    New-NetFirewallRule -DisplayName "DynamicIsland-PhoneSync-UDP" -Direction Inbound -Action Allow -Protocol UDP -LocalPort 19421 -Profile Private | Out-Null
+}
+
 # 创建桌面与开始菜单快捷方式
 $exePath = Join-Path $InstallDir "dynamic-island.exe"
 $wsh = New-Object -ComObject WScript.Shell

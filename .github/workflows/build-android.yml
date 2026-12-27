@@ -1,0 +1,119 @@
+name: Build Android Bridge APK
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "android/**"
+      - ".github/workflows/build-android.yml"
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Optional GitHub release tag to attach the APK to"
+        required: false
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Gradle 8.7
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.7"
+
+      - name: Ensure Android SDK 34 is available
+        run: |
+          SDK_ROOT="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
+          yes | "$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" "platforms;android-34" "build-tools;34.0.0" > /dev/null 2>&1 || true
+
+      - name: Prepare release keystore
+        env:
+          ANDROID_KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          KS_FILE="$RUNNER_TEMP/di-release.p12"
+          if [ -n "$ANDROID_KEYSTORE_B64" ]; then
+            echo "$ANDROID_KEYSTORE_B64" | base64 -d > "$KS_FILE"
+            echo "KEYSTORE_PASSWORD=$ANDROID_KEYSTORE_PASSWORD" >> "$GITHUB_ENV"
+            echo "KEY_ALIAS=$ANDROID_KEY_ALIAS" >> "$GITHUB_ENV"
+            echo "KEY_PASSWORD=$ANDROID_KEY_PASSWORD" >> "$GITHUB_ENV"
+          else
+            # Deterministic CI fallback keystore so every release APK is validly signed.
+            keytool -genkeypair -v \
+              -keystore "$KS_FILE" \
+              -storetype PKCS12 \
+              -alias dynamicisland \
+              -keyalg RSA -keysize 2048 -validity 10000 \
+              -storepass "dynamicisland2026" \
+              -keypass "dynamicisland2026" \
+              -dname "CN=Dynamic Island Bridge, O=KumoPixel Studio, C=CN"
+            echo "KEYSTORE_PASSWORD=dynamicisland2026" >> "$GITHUB_ENV"
+            echo "KEY_ALIAS=dynamicisland" >> "$GITHUB_ENV"
+            echo "KEY_PASSWORD=dynamicisland2026" >> "$GITHUB_ENV"
+          fi
+          echo "KEYSTORE_PATH=$KS_FILE" >> "$GITHUB_ENV"
+
+      - name: Build signed release APK
+        working-directory: android
+        run: gradle assembleRelease --no-daemon
+
+      - name: Verify APK signature and copy artifact
+        run: |
+          APK_SRC="android/app/build/outputs/apk/release/app-release.apk"
+          ls -lh "$APK_SRC"
+          APKSIGNER="$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -n 1)"
+          "$APKSIGNER" verify --print-certs "$APK_SRC"
+          TAG="${{ github.event.inputs.release_tag }}"
+          if [ -z "$TAG" ] && [[ "${{ github.ref }}" == refs/tags/* ]]; then
+            TAG="${{ github.ref_name }}"
+          fi
+          if [ -n "$TAG" ]; then
+            OUT_APK="DynamicIsland-Bridge-${TAG}.apk"
+          else
+            OUT_APK="DynamicIsland-Bridge.apk"
+          fi
+          cp "$APK_SRC" "$OUT_APK"
+          echo "OUT_APK=$OUT_APK" >> "$GITHUB_ENV"
+          echo "RELEASE_TAG=$TAG" >> "$GITHUB_ENV"
+          ls -lh "$OUT_APK"
+
+      - name: Upload APK workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: DynamicIsland-Bridge-APK
+          path: ${{ env.OUT_APK }}
+
+      - name: Attach APK to GitHub Release
+        if: env.RELEASE_TAG != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for attempt in 1 2 3 4; do
+            if gh release view "$RELEASE_TAG" > /dev/null 2>&1; then
+              gh release upload "$RELEASE_TAG" "$OUT_APK" --clobber
+              echo "Uploaded $OUT_APK to release $RELEASE_TAG"
+              exit 0
+            fi
+            echo "Waiting for release $RELEASE_TAG (attempt $attempt)..."
+            sleep 5
+          done
+          echo "Release $RELEASE_TAG not found; APK remains attached as workflow artifact."

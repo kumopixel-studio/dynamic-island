@@ -6,6 +6,7 @@ use crate::apps::{AppKind, AppProfile, NotificationPriority};
 #[cfg(test)]
 use crate::apps::adapt_notification;
 use crate::config::AccentTheme;
+use crate::phone_sync::PhoneStatus;
 use crate::spring::{
     CANVAS_W, ExpandedButtons, HitAction, Rect, Spring, TOP_MARGIN, banner_otp_button,
     expanded_buttons,
@@ -48,12 +49,14 @@ pub struct NotificationItem {
     pub logo_id: u64,
     pub is_demo: bool,
     pub is_flash_alert: bool,
+    pub is_remote: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HudKind {
     Volume { percent: u8, muted: bool },
     Power { charging: bool, battery_percent: Option<u8> },
+    PairingCopied,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -135,6 +138,7 @@ pub struct IslandState {
     pub media_tracking_enabled: bool,
     pub quiet_mode: bool,
     pub accent: AccentTheme,
+    pub phone_status: Option<PhoneStatus>,
 
     pub hud: Option<(HudKind, Instant)>,
     pub otp_copied_until: Option<Instant>,
@@ -184,6 +188,7 @@ impl IslandState {
             media_tracking_enabled: true,
             quiet_mode: false,
             accent: AccentTheme::Glacier,
+            phone_status: None,
             hud: None,
             otp_copied_until: None,
             banner_until: None,
@@ -334,6 +339,7 @@ impl IslandState {
                 logo_id: 0,
                 is_demo: true,
                 is_flash_alert: false,
+                is_remote: false,
             },
             now,
         );
@@ -382,7 +388,7 @@ impl IslandState {
         }
         let before = self.notifications.len();
         self.notifications
-            .retain(|n| n.is_demo || n.is_flash_alert || !ids.contains(&n.id));
+            .retain(|n| n.is_demo || n.is_flash_alert || n.is_remote || !ids.contains(&n.id));
         if self.notifications.len() == before {
             return false;
         }
@@ -420,6 +426,12 @@ impl IslandState {
     pub fn show_hud(&mut self, kind: HudKind, duration: Duration, now: Instant) {
         self.hud = Some((kind, now + duration));
         self.sync_targets(now);
+    }
+
+    pub fn active_phone_status(&self, now: Instant) -> Option<&PhoneStatus> {
+        self.phone_status
+            .as_ref()
+            .filter(|s| now.saturating_duration_since(s.last_seen) < Duration::from_secs(20 * 60))
     }
 
     pub fn has_active_hud(&self, now: Instant) -> bool {
@@ -930,6 +942,7 @@ mod tests {
                 logo_id: 0,
                 is_demo: false,
                 is_flash_alert: true,
+                is_remote: false,
             },
             t0,
         );
@@ -954,6 +967,7 @@ mod tests {
                 logo_id: 0,
                 is_demo: false,
                 is_flash_alert: false,
+                is_remote: false,
             },
             t1,
         );
@@ -980,6 +994,7 @@ mod tests {
                 logo_id: 0,
                 is_demo: false,
                 is_flash_alert: false,
+                is_remote: false,
             },
             t2,
         );
@@ -1011,6 +1026,7 @@ mod tests {
                 logo_id: 0,
                 is_demo: false,
                 is_flash_alert: true,
+                is_remote: false,
             },
             t0,
         );
@@ -1055,6 +1071,7 @@ mod tests {
                 logo_id: 0,
                 is_demo: false,
                 is_flash_alert: false,
+                is_remote: false,
             },
             t1,
         );
@@ -1081,6 +1098,7 @@ mod tests {
                 logo_id: 0,
                 is_demo: false,
                 is_flash_alert: false,
+                is_remote: false,
             },
             t1,
         );

@@ -6,7 +6,7 @@
 
 <p align="center">
   基于 <b>Rust</b> 与 <b><a href="https://github.com/microsoft/windows-rs">microsoft/windows-rs</a></b> 打造的极轻量 Windows 10/11 原生灵动岛。<br/>
-  圆形 Grok Bot 伴侣 · 验证码一键复制 · 暗色哑光 Bento 卡片 · 零 WebView · 单文件分发。
+  圆形 Grok Bot 伴侣 · 安卓局域网直连 · 验证码一键复制 · 暗色哑光 Bento · 零 WebView。
 </p>
 
 <p align="center">
@@ -32,6 +32,10 @@
 - **主流应用真实扁平图标与适配**：内置基于 **Remix Icon / IconPark / Material Design Icons**（Apache-2.0 开源图标库）统一制作的 **微信、QQ、Orca、飞书、钉钉、Telegram、Discord、Slack、Teams、Codex、VS Code、浏览器、Steam、邮件、系统通知** 15 款高清圆角扁平图标；其余已安装应用自动通过 Windows `AppInfo::DisplayInfo::GetLogo` 读取真实图标。
 - **胶囊外鼠标穿透**：通过动态 `WM_NCHITTEST` 精确判断圆角胶囊范围，胶囊外的所有点击直接穿透到下方窗口。
 - **媒体控制（SMTC）**：实时读取系统媒体会话的歌名、歌手、封面缩略图（WIC 解码）、播放进度条，支持动画频谱和上一首 / 播放暂停 / 下一首控制。
+- **安卓手机局域网直连同步（零云端 · 含开源伴侣 APK）**：
+  - 电脑端内置极轻纯 Rust 局域网接收服务（UDP `19421` 自动发现 + TCP `19420` 6 位配对码鉴权，仅允许局域网/Tailscale 内网 IP）；
+  - 配套原生 Kotlin 开源伴侣 App **[`android/`](./android/)**（零 AndroidX、零第三方依赖、GitHub Actions 自动签名构建），支持**扫码/一键扫描电脑**、**短信验证码秒级推送并一键复制**、**默认跳过微信/QQ 防电脑双弹窗**、**自定义屏蔽应用**，以及在灵动岛 Bento 卡片显示**手机电量圆环**；
+  - 同一套 `/v1/notify` 协议也支持本地 **Orca / Claude Code / Codex** 等 AI Agent 推送状态与审批提醒（`"source":"agent"`）。
 - **验证码自动提取与一键复制（Refract 灵感）**：收到短信 / QQ / 微信 / 手机连接（Phone Link）里的 4–8 位验证码时，自动突出显示等宽数字并在胶囊右侧出现 **「复制」** 按钮，点击即复制到剪贴板并变为「已复制」自动收回。
 - **点击通知直达原应用窗口**：展开通知后点击卡片正文即可直接唤起 QQ / 微信 / Orca / 飞书 / 手机连接等对应窗口并自动消除提醒。
 - **Refract 风暗色哑光 Bento 卡片与原生 HUD**：
@@ -69,8 +73,12 @@ src/
 
 前往 [**GitHub Releases**](https://github.com/kumopixel-studio/dynamic-island/releases) 下载对应安装包：
 
-- **`DynamicIsland-v0.3.0-x64-Setup.zip`**（推荐）：解压后右键以 PowerShell 运行 `install.ps1`，自动安装到 `%LOCALAPPDATA%\Programs\DynamicIsland`、导入签名证书并注册 Sparse Package 以接管全部 Windows 通知，同时创建桌面与开始菜单快捷方式；卸载运行 `uninstall.ps1` 即可。
-- **`DynamicIsland-v0.3.0-x64-portable.zip`**：绿色免安装单文件版本，双击即用（支持圆形 Grok Bot 动画、媒体控制、音量/电源 HUD、时间/电量/隐私指示灯、全屏自动隐藏与自动检查更新）。
+- **`DynamicIsland-v0.4.0-x64-Setup.zip`**（推荐）：解压后右键以 PowerShell 运行 `install.ps1`，自动安装到 `%LOCALAPPDATA%\Programs\DynamicIsland`、注册 Sparse Package 通知身份并配置仅专用网络的局域网防火墙规则。
+- **`DynamicIsland-v0.4.0-x64-portable.zip`**：绿色免安装单文件版本，双击即用。
+- **`DynamicIsland-Bridge-v0.4.0.apk`**（安卓伴侣 App）：由 GitHub Actions 自动编译并签名，安装后与电脑连接同一 Wi-Fi：
+  1. 在手机「灵动岛伴侣」开启 **系统通知使用权**；
+  2. 在电脑托盘右键 → **手机同步 (Android)** → **复制配对信息** 查看 6 位配对码；
+  3. 手机点 **「自动扫描同 Wi-Fi 电脑」** → 输入配对码 → **「保存并测试连接」** 即可实时同步通知、验证码与手机电量！
 
 > 说明：正式发布的用户版本已完全移除所有测试通知菜单与演示数据。
 

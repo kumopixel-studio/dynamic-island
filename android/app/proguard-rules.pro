@@ -1,0 +1,4 @@
+-keep class com.kumopixel.dynamicislandbridge.MainActivity { *; }
+-keep class com.kumopixel.dynamicislandbridge.IslandNotificationListener { *; }
+-keep class org.json.** { *; }
+-dontwarn kotlin.**

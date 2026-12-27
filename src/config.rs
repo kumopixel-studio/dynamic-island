@@ -1,6 +1,9 @@
 //! Zero-dependency local preferences persisted as `%LOCALAPPDATA%\DynamicIsland\config.ini`.
 
+use std::collections::hash_map::DefaultHasher;
+use std::hash::{Hash, Hasher};
 use std::path::PathBuf;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AccentTheme {
@@ -90,6 +93,9 @@ pub struct AppConfig {
     pub auto_hide_fullscreen: bool,
     pub media_tracking_enabled: bool,
     pub quiet_mode: bool,
+    pub phone_sync_enabled: bool,
+    pub phone_sync_token: String,
+    pub phone_sync_port: u16,
 }
 
 impl Default for AppConfig {
@@ -100,8 +106,23 @@ impl Default for AppConfig {
             auto_hide_fullscreen: true,
             media_tracking_enabled: true,
             quiet_mode: false,
+            phone_sync_enabled: true,
+            phone_sync_token: String::new(),
+            phone_sync_port: crate::phone_sync::DEFAULT_SYNC_PORT,
         }
     }
+}
+
+pub fn generate_pairing_token() -> String {
+    let mut h = DefaultHasher::new();
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    nanos.hash(&mut h);
+    std::process::id().hash(&mut h);
+    let code = 100_000 + (h.finish() % 900_000);
+    format!("{code:06}")
 }
 
 impl AppConfig {
@@ -115,10 +136,15 @@ impl AppConfig {
 
     pub fn load() -> Self {
         let path = Self::config_path();
-        match std::fs::read_to_string(path) {
+        let mut cfg = match std::fs::read_to_string(path) {
             Ok(content) => Self::parse(&content),
             Err(_) => Self::default(),
+        };
+        if cfg.phone_sync_token.trim().len() < 4 {
+            cfg.phone_sync_token = generate_pairing_token();
+            cfg.save();
         }
+        cfg
     }
 
     pub fn save(&self) {
@@ -147,6 +173,15 @@ impl AppConfig {
                 "auto_hide_fullscreen" => cfg.auto_hide_fullscreen = parse_bool(val, true),
                 "media_tracking_enabled" => cfg.media_tracking_enabled = parse_bool(val, true),
                 "quiet_mode" => cfg.quiet_mode = parse_bool(val, false),
+                "phone_sync_enabled" => cfg.phone_sync_enabled = parse_bool(val, true),
+                "phone_sync_token" => cfg.phone_sync_token = val.to_string(),
+                "phone_sync_port" => {
+                    if let Ok(port) = val.parse::<u16>()
+                        && port >= 1024
+                    {
+                        cfg.phone_sync_port = port;
+                    }
+                }
                 _ => {}
             }
         }
@@ -155,12 +190,15 @@ impl AppConfig {
 
     pub fn serialize(&self) -> String {
         format!(
-            "accent={}\nmonitor_mode={}\nauto_hide_fullscreen={}\nmedia_tracking_enabled={}\nquiet_mode={}\n",
+            "accent={}\nmonitor_mode={}\nauto_hide_fullscreen={}\nmedia_tracking_enabled={}\nquiet_mode={}\nphone_sync_enabled={}\nphone_sync_token={}\nphone_sync_port={}\n",
             self.accent.key(),
             self.monitor_mode.key(),
             self.auto_hide_fullscreen,
             self.media_tracking_enabled,
             self.quiet_mode,
+            self.phone_sync_enabled,
+            self.phone_sync_token,
+            self.phone_sync_port,
         )
     }
 }
@@ -185,6 +223,9 @@ mod tests {
             auto_hide_fullscreen: false,
             media_tracking_enabled: true,
             quiet_mode: true,
+            phone_sync_enabled: true,
+            phone_sync_token: "654321".to_string(),
+            phone_sync_port: 19425,
         };
         let raw = cfg.serialize();
         let parsed = AppConfig::parse(&raw);
@@ -195,5 +236,11 @@ mod tests {
         assert_eq!(fallback.monitor_mode, MonitorMode::Primary);
         assert!(fallback.auto_hide_fullscreen);
         assert!(!fallback.quiet_mode);
+        assert!(fallback.phone_sync_enabled);
+        assert_eq!(fallback.phone_sync_port, crate::phone_sync::DEFAULT_SYNC_PORT);
+
+        let tok = generate_pairing_token();
+        assert_eq!(tok.len(), 6);
+        assert!(tok.chars().all(|c| c.is_ascii_digit()));
     }
 }

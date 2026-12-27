@@ -530,7 +530,7 @@ impl Renderer {
                             self.draw_expanded_notification(state, pill, content_alpha, now)
                         }
                         IslandView::ExpandedStatus => {
-                            self.draw_expanded_status(state, pill, content_alpha)
+                            self.draw_expanded_status(state, pill, content_alpha, now)
                         }
                     }
 
@@ -985,6 +985,33 @@ impl Renderer {
                         );
                     }
                 }
+                HudKind::PairingCopied => {
+                    self.brushes.white.SetOpacity(0.95 * opacity);
+                    self.brushes
+                        .brand_dynamic
+                        .SetColor(&hex(state.accent.rgb(), 1.0));
+                    self.brushes.brand_dynamic.SetOpacity(opacity);
+                    let dot_r = 4.0;
+                    self.d2d_ctx.FillRoundedRectangle(
+                        &D2D1_ROUNDED_RECT {
+                            rect: to_d2d_rect(Rect::from_xywh(
+                                pill.left + 18.0,
+                                cy - dot_r,
+                                dot_r * 2.0,
+                                dot_r * 2.0,
+                            )),
+                            radiusX: dot_r,
+                            radiusY: dot_r,
+                        },
+                        &self.brushes.brand_dynamic,
+                    );
+                    self.draw_text(
+                        "已复制手机配对信息",
+                        &self.fmt_title,
+                        Rect::from_xywh(pill.left + 34.0, cy - 10.0, pill.width() - 50.0, 20.0),
+                        &self.brushes.white,
+                    );
+                }
             }
         }
     }
@@ -1235,7 +1262,7 @@ impl Renderer {
         unsafe {
             let btns = expanded_buttons(pill);
             let Some(notif) = state.selected_notification() else {
-                self.draw_expanded_status(state, pill, opacity);
+                self.draw_expanded_status(state, pill, opacity, now);
                 return;
             };
             self.brushes.white.SetOpacity(0.96 * opacity);
@@ -1394,7 +1421,13 @@ impl Renderer {
 
     /// Refract-style dark matte Bento status dashboard with circular battery ring,
     /// fat solid volume pill (click mute / scroll adjust), and privacy status badge.
-    unsafe fn draw_expanded_status(&self, state: &IslandState, pill: Rect, opacity: f32) {
+    unsafe fn draw_expanded_status(
+        &self,
+        state: &IslandState,
+        pill: Rect,
+        opacity: f32,
+        now: Instant,
+    ) {
         unsafe {
             let btns = expanded_buttons(pill);
             let (time, date) = local_time_strings();
@@ -1421,7 +1454,8 @@ impl Renderer {
                 &self.brushes.muted,
             );
 
-            // Top-right: active privacy indicator pill or subtle accent version badge.
+            // Top-right: active privacy indicator pill, connected phone battery badge, or subtle accent version badge.
+            let phone = state.active_phone_status(now);
             if state.system.cam_active || state.system.mic_active {
                 let (label, brush) = if state.system.cam_active {
                     ("摄像头使用中", &self.brushes.accent_green)
@@ -1441,6 +1475,27 @@ impl Renderer {
                     &self.fmt_small_right,
                     Rect::from_xywh(pill.right - 94.0, pill.top + 17.0, 76.0, 18.0),
                     brush,
+                );
+            } else if let Some(ph) = phone
+                && state.system.battery_percent.is_some()
+            {
+                self.brushes
+                    .brand_dynamic
+                    .SetColor(&hex(0x38BDF8, 1.0));
+                self.brushes.brand_dynamic.SetOpacity(opacity);
+                self.d2d_ctx.FillRoundedRectangle(
+                    &D2D1_ROUNDED_RECT {
+                        rect: to_d2d_rect(Rect::from_xywh(pill.right - 88.0, pill.top + 23.5, 5.0, 5.0)),
+                        radiusX: 2.5,
+                        radiusY: 2.5,
+                    },
+                    &self.brushes.brand_dynamic,
+                );
+                self.draw_text(
+                    &format!("手机 {}%", ph.battery_percent),
+                    &self.fmt_small_right,
+                    Rect::from_xywh(pill.right - 80.0, pill.top + 17.0, 62.0, 18.0),
+                    &self.brushes.muted,
                 );
             } else {
                 self.brushes
@@ -1479,27 +1534,52 @@ impl Renderer {
                     .DrawRoundedRectangle(&rr, &self.brushes.bento_border, 0.8, None);
             }
 
-            // Left Bento tile: Battery / Power circular ring.
+            // Left Bento tile: PC battery ring, or Android phone battery ring on desktop PCs.
             let ring_cx = bat_tile.left + 23.0;
             let ring_cy = (bat_tile.top + bat_tile.bottom) * 0.5;
             let (bat_pct_f, bat_label, bat_sub, bat_brush) = match state.system.battery_percent {
                 Some(pct) if state.system.charging => (
                     pct as f32 / 100.0,
                     format!("{pct}%"),
-                    "充电中",
+                    "充电中".to_string(),
                     &self.brushes.accent_green,
                 ),
                 Some(pct) => (
                     pct as f32 / 100.0,
                     format!("{pct}%"),
-                    "电池供电",
+                    "电池供电".to_string(),
                     if pct <= 20 {
                         &self.brushes.accent_red
                     } else {
                         &self.brushes.accent_green
                     },
                 ),
-                None => (1.0, "电源直连".to_string(), "AC 供电", &self.brushes.accent_green),
+                None => {
+                    if let Some(ph) = phone {
+                        let sub = if ph.charging {
+                            format!("{} · 充电中", truncate_chars(&ph.device_name, 8))
+                        } else {
+                            truncate_chars(&ph.device_name, 10)
+                        };
+                        let brush = if ph.battery_percent <= 20 && !ph.charging {
+                            &self.brushes.accent_red
+                        } else if ph.charging {
+                            &self.brushes.accent_green
+                        } else {
+                            self.brushes.brand_dynamic.SetColor(&hex(0x38BDF8, 1.0));
+                            self.brushes.brand_dynamic.SetOpacity(opacity);
+                            &self.brushes.brand_dynamic
+                        };
+                        (
+                            ph.battery_percent as f32 / 100.0,
+                            format!("{}%", ph.battery_percent),
+                            sub,
+                            brush,
+                        )
+                    } else {
+                        (1.0, "电源直连".to_string(), "AC 供电".to_string(), &self.brushes.accent_green)
+                    }
+                }
             };
             self.draw_ring(
                 ring_cx,
@@ -1519,7 +1599,7 @@ impl Renderer {
             );
             self.brushes.muted.SetOpacity(0.58 * opacity);
             self.draw_text(
-                bat_sub,
+                &bat_sub,
                 &self.fmt_small,
                 Rect::from_xywh(bat_tile.left + 44.0, bat_tile.top + 23.0, bat_tile.width() - 52.0, 15.0),
                 &self.brushes.muted,
@@ -2616,6 +2696,7 @@ mod tests {
                         logo_id: 0,
                         is_demo: false,
                         is_flash_alert: false,
+                        is_remote: false,
                     },
                     now,
                 );
@@ -2809,6 +2890,7 @@ mod tests {
                     logo_id: 0,
                     is_demo: false,
                     is_flash_alert: false,
+                    is_remote: false,
                 },
                 now,
             );
@@ -2845,6 +2927,7 @@ mod tests {
                     logo_id: 0,
                     is_demo: false,
                     is_flash_alert: false,
+                    is_remote: false,
                 },
                 now,
             );
@@ -2871,8 +2954,15 @@ mod tests {
             settle(&mut renderer, &mut state, &mut now, 100);
             save_frame(&renderer, &out_dir.join("05-expanded-notif.bgra"));
 
-            // 6. Expanded status Bento dashboard (clock, battery ring, fat volume pill, active listener)
+            // 6. Expanded status Bento dashboard (clock, Android phone battery ring, fat volume pill)
             state.clear_all_notifications(now);
+            state.system.battery_percent = None;
+            state.phone_status = Some(crate::phone_sync::PhoneStatus {
+                device_name: "Pixel 9".to_string(),
+                battery_percent: 82,
+                charging: false,
+                last_seen: now,
+            });
             state.hovered = true;
             state.sync_targets(now);
             settle(&mut renderer, &mut state, &mut now, 100);

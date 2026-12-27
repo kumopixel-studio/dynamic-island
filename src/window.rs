@@ -44,11 +44,12 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windows::core::{BOOL, HSTRING, PCWSTR, PWSTR, Result, w};
 
 use crate::apps::{AppKind, adapt_flash_notification, app_process_names, identify_im_process};
-use crate::config::{AccentTheme, AppConfig, MonitorMode};
+use crate::config::{AccentTheme, AppConfig, MonitorMode, generate_pairing_token};
 use crate::media::{MediaCommand, MediaEvent, MediaWorker, spawn_media_worker};
 use crate::notifications::{
     NotifCommand, NotifEvent, NotificationWorker, spawn_notification_worker,
 };
+use crate::phone_sync::{PhoneSyncEvent, PhoneSyncWorker, spawn_phone_sync_worker};
 use crate::renderer::Renderer;
 use crate::spring::{CANVAS_H, CANVAS_W, HitAction};
 use crate::state::{HudKind, IslandState, IslandView, NotificationItem};
@@ -67,6 +68,7 @@ const WM_TRAY_ICON: u32 = WM_APP + 1;
 const WM_MEDIA_UPDATE: u32 = WM_APP + 2;
 const WM_NOTIF_UPDATE: u32 = WM_APP + 3;
 const WM_APP_UPDATE: u32 = WM_APP + 4;
+const WM_PHONE_UPDATE: u32 = WM_APP + 5;
 
 const MENU_TOGGLE_EXPAND: usize = 1001;
 const MENU_CLEAR_NOTIFS: usize = 1002;
@@ -79,6 +81,9 @@ const MENU_CHECK_UPDATE: usize = 1008;
 const MENU_FOLLOW_CURSOR: usize = 1009;
 const MENU_QUIET_MODE: usize = 1010;
 const MENU_AUTOSTART: usize = 1011;
+const MENU_PHONE_SYNC_TOGGLE: usize = 1012;
+const MENU_PHONE_COPY_PAIRING: usize = 1013;
+const MENU_PHONE_RESET_TOKEN: usize = 1014;
 const MENU_ACCENT_BASE: usize = 1100;
 const MENU_EXIT: usize = 1099;
 
@@ -98,6 +103,7 @@ struct AppData {
     renderer: Renderer,
     media: MediaWorker,
     notifs: NotificationWorker,
+    phone_sync: PhoneSyncWorker,
     updater: UpdaterWorker,
     wm_shellhook: u32,
     shell_hook_registered: bool,
@@ -286,6 +292,7 @@ impl AppData {
                 if let Some(removed) = self.state.dismiss_selected_notification(now)
                     && !removed.is_demo
                     && !removed.is_flash_alert
+                    && !removed.is_remote
                 {
                     let _ = self.notifs.tx_cmd.send(NotifCommand::Dismiss(removed.id));
                 }
@@ -312,17 +319,20 @@ impl AppData {
             }
             HitAction::OpenNotificationApp => {
                 if let Some(notif) = self.state.selected_notification().cloned() {
-                    let target = notif
-                        .source_hwnd
-                        .map(|h| HWND(h as _))
-                        .filter(|h| !h.0.is_null() && unsafe { IsWindow(Some(*h)).as_bool() })
-                        .or_else(|| find_window_for_app(notif.app.kind));
-                    if let Some(hwnd) = target {
-                        bring_window_to_front(hwnd);
+                    if !notif.is_remote {
+                        let target = notif
+                            .source_hwnd
+                            .map(|h| HWND(h as _))
+                            .filter(|h| !h.0.is_null() && unsafe { IsWindow(Some(*h)).as_bool() })
+                            .or_else(|| find_window_for_app(notif.app.kind));
+                        if let Some(hwnd) = target {
+                            bring_window_to_front(hwnd);
+                        }
                     }
                     if let Some(removed) = self.state.dismiss_selected_notification(now)
                         && !removed.is_demo
                         && !removed.is_flash_alert
+                        && !removed.is_remote
                     {
                         let _ = self.notifs.tx_cmd.send(NotifCommand::Dismiss(removed.id));
                     }
@@ -448,6 +458,7 @@ impl AppData {
                 logo_id: 0,
                 is_demo: false,
                 is_flash_alert: true,
+                is_remote: false,
             },
             now,
         );
@@ -469,6 +480,25 @@ impl AppData {
             .retain(|(kind, _), _| *kind != app.kind);
         let now = Instant::now();
         if self.state.dismiss_flash_alerts_for_app(app.kind, now) {
+            self.mark_dirty(now);
+        }
+    }
+
+    fn drain_phone_events(&mut self) {
+        let mut changed = false;
+        let now = Instant::now();
+        while let Ok(ev) = self.phone_sync.rx_event.try_recv() {
+            match ev {
+                PhoneSyncEvent::Notification(item) => {
+                    self.state.push_notification(item, now);
+                }
+                PhoneSyncEvent::Status(status) => {
+                    self.state.phone_status = Some(status);
+                }
+            }
+            changed = true;
+        }
+        if changed {
             self.mark_dirty(now);
         }
     }
@@ -562,6 +592,42 @@ impl AppData {
                 MF_STRING | MF_UNCHECKED
             };
             let _ = AppendMenuW(menu, autostart_flags, MENU_AUTOSTART, w!("开机自动启动"));
+
+            if let Ok(phone_menu) = CreatePopupMenu() {
+                let sync_flags = if self.config.phone_sync_enabled {
+                    MF_STRING | MF_CHECKED
+                } else {
+                    MF_STRING | MF_UNCHECKED
+                };
+                let _ = AppendMenuW(
+                    phone_menu,
+                    sync_flags,
+                    MENU_PHONE_SYNC_TOGGLE,
+                    w!("启用局域网手机同步"),
+                );
+                let pair_label = HSTRING::from(format!(
+                    "复制配对信息（配对码: {}）",
+                    self.config.phone_sync_token
+                ));
+                let _ = AppendMenuW(
+                    phone_menu,
+                    MF_STRING,
+                    MENU_PHONE_COPY_PAIRING,
+                    &pair_label,
+                );
+                let _ = AppendMenuW(
+                    phone_menu,
+                    MF_STRING,
+                    MENU_PHONE_RESET_TOKEN,
+                    w!("重置 6 位配对码"),
+                );
+                let _ = AppendMenuW(
+                    menu,
+                    MF_POPUP,
+                    phone_menu.0 as usize,
+                    w!("手机同步 (Android)"),
+                );
+            }
 
             if let Ok(theme_menu) = CreatePopupMenu() {
                 for (idx, theme) in AccentTheme::ALL.iter().enumerate() {
@@ -659,6 +725,37 @@ impl AppData {
                 MENU_AUTOSTART => {
                     let _ = set_autostart_enabled(!is_autostart_enabled());
                 }
+                MENU_PHONE_SYNC_TOGGLE => {
+                    self.config.phone_sync_enabled = !self.config.phone_sync_enabled;
+                    self.phone_sync.set_enabled(self.config.phone_sync_enabled);
+                    self.config.save();
+                }
+                MENU_PHONE_COPY_PAIRING => {
+                    let info = self.phone_sync.pairing_summary();
+                    if copy_text_to_clipboard(&info) {
+                        self.state.show_hud(
+                            HudKind::PairingCopied,
+                            Duration::from_millis(1800),
+                            now,
+                        );
+                        self.mark_dirty(now);
+                    }
+                }
+                MENU_PHONE_RESET_TOKEN => {
+                    let token = generate_pairing_token();
+                    self.config.phone_sync_token = token.clone();
+                    self.phone_sync.set_token(token);
+                    self.config.save();
+                    let info = self.phone_sync.pairing_summary();
+                    if copy_text_to_clipboard(&info) {
+                        self.state.show_hud(
+                            HudKind::PairingCopied,
+                            Duration::from_millis(1800),
+                            now,
+                        );
+                        self.mark_dirty(now);
+                    }
+                }
                 MENU_CHECK_UPDATE => {
                     match self.state.update_state.clone() {
                         UpdateState::Available(info) => {
@@ -737,6 +834,13 @@ pub fn run() -> Result<()> {
 
         let media = spawn_media_worker(hwnd.0 as isize, WM_MEDIA_UPDATE);
         let notifs = spawn_notification_worker(hwnd.0 as isize, WM_NOTIF_UPDATE);
+        let phone_sync = spawn_phone_sync_worker(
+            hwnd.0 as isize,
+            WM_PHONE_UPDATE,
+            config.phone_sync_enabled,
+            config.phone_sync_token.clone(),
+            config.phone_sync_port,
+        );
         let updater = spawn_updater_worker(hwnd.0 as isize, WM_APP_UPDATE);
         let wm_shellhook = RegisterWindowMessageW(w!("SHELLHOOK"));
         let shell_hook_registered = RegisterShellHookWindow(hwnd).as_bool();
@@ -752,6 +856,7 @@ pub fn run() -> Result<()> {
             renderer,
             media,
             notifs,
+            phone_sync,
             updater,
             wm_shellhook,
             shell_hook_registered,
@@ -1104,6 +1209,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         }
         WM_NOTIF_UPDATE => {
             app.drain_notif_events();
+            LRESULT(0)
+        }
+        WM_PHONE_UPDATE => {
+            app.drain_phone_events();
             LRESULT(0)
         }
         WM_APP_UPDATE => {

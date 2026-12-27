@@ -355,6 +355,82 @@ pub fn extract_otp_code(title: &str, body: &str) -> Option<String> {
     fallback
 }
 
+/// Maps an Android package name (from Dynamic Island Bridge) to a cohesive app profile.
+pub fn identify_android_package(pkg: &str, app_name: &str) -> AppProfile {
+    let p = pkg.trim().to_lowercase();
+    let known = match p.as_str() {
+        "com.tencent.mm" => Some(("微信", "WeChat")),
+        "com.tencent.mobileqq" | "com.tencent.tim" | "com.tencent.qqlite" => Some(("QQ", "QQ")),
+        "com.ss.android.lark" | "com.ss.android.feishu" => Some(("飞书", "Feishu")),
+        "com.alibaba.android.rimet" => Some(("钉钉", "DingTalk")),
+        "org.telegram.messenger" | "org.telegram.messenger.web" | "nekox.messenger" => {
+            Some(("Telegram", "Telegram.TelegramDesktop"))
+        }
+        "com.discord" => Some(("Discord", "com.squirrel.Discord.Discord")),
+        "com.slack" => Some(("Slack", "Slack")),
+        "com.microsoft.teams" => Some(("Teams", "Teams")),
+        _ => None,
+    };
+    if let Some((disp, aumid)) = known {
+        return identify_app(disp, aumid);
+    }
+
+    let cleaned = app_name.trim();
+    let display_name = if cleaned.is_empty() {
+        "手机".to_string()
+    } else {
+        cleaned.to_string()
+    };
+    let monogram = first_monogram(&display_name);
+    AppProfile {
+        kind: AppKind::Phone,
+        display_name,
+        accent_rgb: 0x38BDF8,
+        monogram,
+    }
+}
+
+/// Adapts a notification pushed from the Android Bridge companion app.
+pub fn adapt_phone_notification(
+    pkg: &str,
+    app_name: &str,
+    raw_title: &str,
+    raw_body: &str,
+    high_priority: bool,
+) -> AdaptedNotification {
+    let app = identify_android_package(pkg, app_name);
+    let hint_aumid = match app.kind {
+        AppKind::WeChat => "WeChat",
+        AppKind::QQ => "QQ",
+        AppKind::Feishu => "Feishu",
+        AppKind::DingTalk => "DingTalk",
+        AppKind::Telegram => "Telegram.TelegramDesktop",
+        AppKind::Discord => "com.squirrel.Discord.Discord",
+        AppKind::Slack => "Slack",
+        AppKind::Teams => "Teams",
+        _ => "Microsoft.YourPhone",
+    };
+    let mut adapted = adapt_notification(&app.display_name, hint_aumid, raw_title, raw_body);
+    adapted.app = app;
+
+    if adapted.otp_code.is_some() {
+        adapted.tag = Some("手机 · 验证码".to_string());
+        adapted.priority = NotificationPriority::High;
+    } else if adapted.tag.as_deref() == Some("通话") {
+        adapted.tag = Some("手机 · 通话".to_string());
+        adapted.priority = NotificationPriority::High;
+    } else if adapted.app.display_name == "手机" {
+        adapted.tag = Some("手机".to_string());
+    } else {
+        adapted.tag = Some(format!("手机 · {}", adapted.app.display_name));
+    }
+
+    if high_priority {
+        adapted.priority = NotificationPriority::High;
+    }
+    adapted
+}
+
 /// Returns candidate lowercase Win32 executable names used for click-to-jump window activation.
 pub fn app_process_names(kind: AppKind) -> &'static [&'static str] {
     match kind {
@@ -581,5 +657,44 @@ mod tests {
         assert_eq!(sms.otp_code.as_deref(), Some("739104"));
         assert_eq!(sms.tag.as_deref(), Some("验证码"));
         assert_eq!(sms.priority, NotificationPriority::High);
+    }
+
+    #[test]
+    fn maps_android_packages_and_phone_notifications() {
+        assert_eq!(
+            identify_android_package("com.tencent.mm", "微信").kind,
+            AppKind::WeChat
+        );
+        assert_eq!(
+            identify_android_package("com.tencent.mobileqq", "QQ").kind,
+            AppKind::QQ
+        );
+        assert_eq!(
+            identify_android_package("com.sankuai.meituan", "美团").kind,
+            AppKind::Phone
+        );
+
+        let sms = adapt_phone_notification(
+            "com.android.mms",
+            "短信",
+            "招商银行",
+            "您的登录验证码为 618293，请勿转发。",
+            false,
+        );
+        assert_eq!(sms.app.kind, AppKind::Phone);
+        assert_eq!(sms.otp_code.as_deref(), Some("618293"));
+        assert_eq!(sms.tag.as_deref(), Some("手机 · 验证码"));
+        assert_eq!(sms.priority, NotificationPriority::High);
+
+        let meituan = adapt_phone_notification(
+            "com.sankuai.meituan",
+            "美团",
+            "骑手即将到达",
+            "您的外卖还有 200 米到达",
+            false,
+        );
+        assert_eq!(meituan.app.display_name, "美团");
+        assert_eq!(meituan.tag.as_deref(), Some("手机 · 美团"));
+        assert_eq!(meituan.priority, NotificationPriority::Normal);
     }
 }
