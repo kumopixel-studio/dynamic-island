@@ -70,13 +70,11 @@ struct AppData {
     needs_render: bool,
     tracking_leave: bool,
     hover_leave_deadline: Option<Instant>,
-    last_cursor: POINT,
-    last_input_tick: u32,
     quitting: bool,
 }
 
 impl AppData {
-    fn sample_global_interaction(&mut self, now: Instant) {
+    fn sample_global_interaction(&mut self) {
         let mut cur = POINT::default();
         if unsafe { GetCursorPos(&mut cur) }.is_err() {
             return;
@@ -90,16 +88,6 @@ impl AppData {
         } else {
             0
         };
-
-        let cursor_moved = (cur.x - self.last_cursor.x).abs() + (cur.y - self.last_cursor.y).abs();
-        let input_updated = lii.dwTime != 0 && lii.dwTime != self.last_input_tick;
-        // Privacy-safe typing heuristic: new input timestamp while cursor barely moved!
-        let typing_pulse = input_updated && cursor_moved < 4;
-
-        self.last_cursor = cur;
-        if input_updated {
-            self.last_input_tick = lii.dwTime;
-        }
 
         // Convert orb center to global screen coordinates.
         let pill = self.state.current_pill_rect();
@@ -116,7 +104,7 @@ impl AppData {
         let dy = (cur.y - orb_center.y) as f32;
         let dist = (dx * dx + dy * dy).sqrt();
         self.state
-            .update_user_interaction(dx, dy, dist, typing_pulse, idle_ms, now);
+            .update_user_interaction(dx, dy, dist, idle_ms);
     }
     fn mark_dirty(&mut self, now: Instant) {
         self.state.sync_targets(now);
@@ -390,8 +378,6 @@ pub fn run() -> Result<()> {
             needs_render: true,
             tracking_leave: false,
             hover_leave_deadline: None,
-            last_cursor: POINT::default(),
-            last_input_tick: 0,
             quitting: false,
         });
         let app_ptr = Box::into_raw(app);
@@ -477,7 +463,7 @@ pub fn run() -> Result<()> {
                     .as_secs_f32()
                     .clamp(0.001, 0.033);
                 app_ref.last_frame = frame_now;
-                app_ref.sample_global_interaction(frame_now);
+                app_ref.sample_global_interaction();
                 app_ref.state.step(dt, frame_now);
                 let _ = app_ref.renderer.render(&app_ref.state, frame_now);
                 app_ref.needs_render = false;

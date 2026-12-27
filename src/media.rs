@@ -211,7 +211,7 @@ fn read_timeline_progress(session: &GlobalSystemMediaTransportControlsSession) -
     Some(((pos - start) as f64 / total as f64).clamp(0.0, 1.0) as f32)
 }
 
-fn decode_thumbnail_stream(stream: &IRandomAccessStreamWithContentType) -> Option<RgbaImage> {
+pub fn decode_thumbnail_stream(stream: &IRandomAccessStreamWithContentType) -> Option<RgbaImage> {
     let size = stream.Size().ok()?;
     if size == 0 || size > 8 * 1024 * 1024 {
         return None;
@@ -225,7 +225,7 @@ fn decode_thumbnail_stream(stream: &IRandomAccessStreamWithContentType) -> Optio
     decode_image_bytes_to_pbgra(&bytes)
 }
 
-fn decode_image_bytes_to_pbgra(bytes: &[u8]) -> Option<RgbaImage> {
+pub fn decode_image_bytes_to_pbgra(bytes: &[u8]) -> Option<RgbaImage> {
     unsafe {
         let mem_stream = SHCreateMemStream(Some(bytes))?;
         let factory: IWICImagingFactory =

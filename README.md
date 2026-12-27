@@ -15,16 +15,18 @@
 
 [简体中文](./README.zh-CN.md)
 
-## Preview
+## Real Rendered Screenshots
+
+![Rendered UI Screenshots](./assets/screenshots-demo.png)
 
 ![Morphing States](./assets/showcase-states.jpg)
 
 ## Features
 
 - **Hardware-accelerated native rendering**: Win32 frameless topmost composition window (`WS_EX_NOREDIRECTIONBITMAP`) + **Direct3D 11 + DirectComposition + Direct2D + DirectWrite** with GPU Gaussian blur shadow (`CLSID_D2D1Shadow`) and grayscale text AA.
-- **Round Grok Bot orb mascot**: Floats as a glossy circular orb (`44×44`) when idle with natural blinking (including occasional double-blinks), gentle breathing/floating, subtle gaze drift, cursor tracking, and state-aware eye color tinting.
-- **Spring physics animations**: VSync-paced (`DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT`) liquid morphing from round orb → pill → expanded card, hover hop bounce, expanding sonar ripple rings on high-priority alerts, and rounded-rect layer clipping.
-- **Mainstream app adapters**: Custom crisp Direct2D vector badges and smart message parsing for **WeChat**, **QQ**, **Orca**, **Feishu**, **DingTalk**, **Telegram**, **Discord**, **Slack**, **Teams**, **Codex**, **VS Code**, browsers, mail, Steam, and more.
+- **Round Grok Bot orb mascot**: Floats as a pure flat matte circular orb (`44×44`) when idle with natural blinking (including occasional double-blinks), gentle breathing/floating, **global eyes-only mouse gaze tracking**, and sleepy rest mode after 30s idle.
+- **Spring physics animations**: VSync-paced (`DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT`) liquid morphing from round orb → pill → expanded card, expanding sonar ripple rings on high-priority alerts, and rounded-rect layer clipping.
+- **Real app icons & adapters**: Bundled crisp flat icons for **WeChat**, **QQ**, **Orca**, **Feishu**, **Telegram**, and **Discord**, plus automatic Windows `AppInfo::DisplayInfo::GetLogo` fetching for every other installed app, with smart Chinese tag/priority parsing.
 - **Click-through outside the pill**: Dynamic `WM_NCHITTEST` hit-testing lets clicks outside the rounded pill pass straight through to apps underneath.
 - **Media playback (SMTC)**: Live track title, artist, album art thumbnail (decoded via WIC), animated equalizer bars, playback progress bar, and Previous / Play-Pause / Next controls.
 - **System notification listener**: Supports Windows Toast notifications via `UserNotificationListener` when given a Package Identity (Sparse Package template included in [`packaging/`](./packaging/)).

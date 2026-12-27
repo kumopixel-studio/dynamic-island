@@ -15,16 +15,18 @@
 
 [English](./README.md)
 
-## 预览
+## 实机渲染效果截图
+
+![实机渲染效果截图](./assets/screenshots-demo.png)
 
 ![形态演变展示](./assets/showcase-states.jpg)
 
 ## 特性
 
 - **硬件加速原生渲染**：Win32 无边框置顶合成窗口（`WS_EX_NOREDIRECTIONBITMAP`）+ **Direct3D 11 + DirectComposition + Direct2D + DirectWrite**，搭配 GPU 高斯模糊阴影（`CLSID_D2D1Shadow`）与灰度文字抗锯齿，无虚影重影。
-- **圆形 Grok Bot 伴侣形态**：空闲时不展开为一个圆润发光的小球（`44×44`），支持自然眨眼（含双眨眼）、轻盈呼吸漂浮、目光随鼠标移动、状态变色（充电微绿 / 未读跟随应用品牌色）。
-- **丝滑弹簧与多样动效**：基于 `DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT` 按显示器真实刷新率 VSync 同步出帧，圆球 ⇄ 胶囊 ⇄ 展开卡片液态形变、悬停回弹轻跳、高优先级通知扩散涟漪光环。
-- **主流应用通知适配**：内置 **微信、QQ、Orca、飞书、钉钉、Telegram、Discord、Slack、Teams、Codex、VS Code、浏览器、邮件、Steam** 等品牌矢量图标与智能消息解析（如 `[3条]` 剥离、`[图片]/[语音]/[文件]` 标签、通话 / `Needs you` 高优先级提醒）。
+- **圆形 Grok Bot 伴侣形态**：空闲时不展开为一个纯平哑光圆球（`44×44`），支持自然眨眼（含双眨眼）、轻盈呼吸漂浮、**全局鼠标视线跟随**（仅转眼珠，不乱变色/放大），30 秒无操作进入安静「打盹模式」。
+- **丝滑弹簧与多样动效**：基于 `DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT` 按显示器真实刷新率 VSync 同步出帧，圆球 ⇄ 胶囊 ⇄ 展开卡片液态形变、高优先级通知扩散涟漪光环。
+- **主流应用真实扁平图标与适配**：内置 **微信、QQ、Orca、飞书、Telegram、Discord** 高清扁平图标，其余已安装应用自动通过 Windows `AppInfo::DisplayInfo::GetLogo` 读取真实图标；同时支持智能消息标签解析（如 `[3条]` 剥离、`[图片]/[语音]/[文件]`、通话 / `Needs you` 高优先级提醒）。
 - **胶囊外鼠标穿透**：通过动态 `WM_NCHITTEST` 精确判断圆角胶囊范围，胶囊外的所有点击直接穿透到下方窗口。
 - **媒体控制（SMTC）**：实时读取系统媒体会话的歌名、歌手、封面缩略图（WIC 解码）、播放进度条，支持动画频谱和上一首 / 播放暂停 / 下一首控制。
 - **系统通知监听**：支持通过 `UserNotificationListener` 读取和清除 Windows Toast 通知（仓库内已提供 [`packaging/`](./packaging/) 稀疏包模板）。

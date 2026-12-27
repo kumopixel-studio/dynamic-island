@@ -5,11 +5,14 @@
 //! to access `UserNotificationListener`. Run `packaging/register-sparse.ps1 -Build`
 //! to enable real system notification takeover.
 
-use std::collections::HashSet;
+use std::collections::hash_map::DefaultHasher;
+use std::collections::{HashMap, HashSet};
+use std::hash::{Hash, Hasher};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use windows::Foundation::Size;
 use windows::UI::Notifications::Management::{
     UserNotificationListener, UserNotificationListenerAccessStatus,
 };
@@ -20,7 +23,8 @@ use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx, CoUninit
 use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
 
 use crate::apps::adapt_notification;
-use crate::state::{NotificationAccessStatus, NotificationItem};
+use crate::media::decode_thumbnail_stream;
+use crate::state::{NotificationAccessStatus, NotificationItem, RgbaImage};
 use crate::system::local_time_strings;
 
 pub enum NotifCommand {
@@ -102,6 +106,7 @@ fn run_notif_loop(
     post_wakeup(hwnd_raw, notify_msg);
 
     let mut known_ids: HashSet<u32> = HashSet::new();
+    let mut logo_cache: HashMap<String, Option<(u64, RgbaImage)>> = HashMap::new();
     let mut first_pass = true;
 
     loop {
@@ -179,6 +184,44 @@ fn run_notif_loop(
                 let (raw_title, raw_body) = extract_toast_text(&notif);
                 let adapted = adapt_notification(&raw_app_name, &aumid, &raw_title, &raw_body);
                 let (time_label, _) = local_time_strings();
+
+                // Fetch & cache real installed Windows app icon via AppInfo::DisplayInfo::GetLogo.
+                let cache_key = if !aumid.is_empty() {
+                    aumid.clone()
+                } else {
+                    raw_app_name.clone()
+                };
+                let (logo_id, app_logo) = if let Some(cached) = logo_cache.get(&cache_key) {
+                    match cached {
+                        Some((lid, img)) => (*lid, Some(img.clone())),
+                        None => (0, None),
+                    }
+                } else {
+                    let fetched = app_info
+                        .as_ref()
+                        .and_then(|a| a.DisplayInfo().ok())
+                        .and_then(|d| {
+                            d.GetLogo(Size {
+                                Width: 96.0,
+                                Height: 96.0,
+                            })
+                            .ok()
+                        })
+                        .and_then(|r| r.OpenReadAsync().ok()?.join().ok())
+                        .and_then(|stream| decode_thumbnail_stream(&stream))
+                        .map(|img| {
+                            let mut h = DefaultHasher::new();
+                            cache_key.hash(&mut h);
+                            (h.finish().max(1), img)
+                        });
+                    let out = match &fetched {
+                        Some((lid, img)) => (*lid, Some(img.clone())),
+                        None => (0, None),
+                    };
+                    logo_cache.insert(cache_key, fetched);
+                    out
+                };
+
                 if tx_event
                     .send(NotifEvent::Added(NotificationItem {
                         id,
@@ -188,6 +231,8 @@ fn run_notif_loop(
                         tag: adapted.tag,
                         priority: adapted.priority,
                         time_label,
+                        app_logo,
+                        logo_id,
                         is_demo: false,
                     }))
                     .is_err()

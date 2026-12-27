@@ -4,6 +4,7 @@
 //! a real GPU Gaussian shadow effect (`CLSID_D2D1Shadow`), grayscale text AA for crisp
 //! premultiplied transparency, cached brushes, and rounded-rect layer clipping.
 
+use std::collections::HashMap;
 use std::time::Instant;
 
 use windows::Foundation::Numerics::{Matrix3x2, Vector2};
@@ -51,11 +52,19 @@ use windows::Win32::Graphics::Dxgi::{
 use windows::core::{HSTRING, Interface, Result, w};
 
 use crate::apps::{AppKind, AppProfile, NotificationPriority};
+use crate::media::decode_image_bytes_to_pbgra;
 use crate::spring::{CANVAS_H, CANVAS_W, Rect, expanded_buttons};
 use crate::state::{
     BotMood, IslandState, IslandView, NotificationAccessStatus, RgbaImage, truncate_chars,
 };
 use crate::system::local_time_strings;
+
+const ICON_WECHAT: &[u8] = include_bytes!("../assets/apps/wechat.png");
+const ICON_QQ: &[u8] = include_bytes!("../assets/apps/qq.png");
+const ICON_ORCA: &[u8] = include_bytes!("../assets/apps/orca.png");
+const ICON_DISCORD: &[u8] = include_bytes!("../assets/apps/discord.png");
+const ICON_TELEGRAM: &[u8] = include_bytes!("../assets/apps/telegram.png");
+const ICON_FEISHU: &[u8] = include_bytes!("../assets/apps/feishu.png");
 
 const SWAP_CHAIN_FLAGS: DXGI_SWAP_CHAIN_FLAG = DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT;
 
@@ -144,6 +153,8 @@ pub struct Renderer {
     target_bmp: Option<ID2D1Bitmap1>,
     thumb_id: u64,
     thumb_bmp: Option<ID2D1Bitmap1>,
+    builtin_icons: HashMap<AppKind, ID2D1Bitmap1>,
+    dynamic_logos: HashMap<u64, ID2D1Bitmap1>,
     dpi: f32,
 }
 
@@ -233,6 +244,8 @@ impl Renderer {
             fmt_small_right.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_TRAILING)?;
             let fmt_clock = make_format(&dwrite, 22.0, DWRITE_FONT_WEIGHT_SEMI_BOLD)?;
 
+            let builtin_icons = load_builtin_icons(&d2d_ctx);
+
             let mut renderer = Self {
                 _d3d_device: d3d_device,
                 _d2d_device: d2d_device,
@@ -256,6 +269,8 @@ impl Renderer {
                 target_bmp: None,
                 thumb_id: 0,
                 thumb_bmp: None,
+                builtin_icons,
+                dynamic_logos: HashMap::new(),
                 dpi,
             };
             renderer.bind_target_bitmap()?;
@@ -349,9 +364,26 @@ impl Renderer {
         }
     }
 
+    fn cache_notif_logo(&mut self, logo_id: u64, img: Option<&RgbaImage>) {
+        if logo_id == 0 || self.dynamic_logos.contains_key(&logo_id) {
+            return;
+        }
+        if self.dynamic_logos.len() > 64 {
+            self.dynamic_logos.clear();
+        }
+        if let Some(img) = img
+            && let Some(bmp) = unsafe { create_d2d_bitmap(&self.d2d_ctx, img) }
+        {
+            self.dynamic_logos.insert(logo_id, bmp);
+        }
+    }
+
     pub fn render(&mut self, state: &IslandState, now: Instant) -> Result<()> {
         let thumb_img = state.media.thumbnail.as_ref();
         self.sync_thumbnail(state.media.thumbnail_id, thumb_img);
+        if let Some(notif) = state.selected_notification() {
+            self.cache_notif_logo(notif.logo_id, notif.app_logo.as_ref());
+        }
 
         let opacity = state.opacity.value.clamp(0.0, 1.0);
         let pill = state.current_pill_rect();
@@ -399,36 +431,6 @@ impl Renderer {
             self.d2d_ctx.Clear(Some(&rgba(0.0, 0.0, 0.0, 0.0)));
 
             if opacity > 0.01 {
-                // Subtle flat expanding ring echo on active typing bursts.
-                if state.typing_pulse_ring < 1.0
-                    && state.notifications.is_empty()
-                    && !state.hovered
-                    && !state.pinned_expanded
-                {
-                    let p = state.typing_pulse_ring;
-                    let ease = 1.0 - (1.0 - p) * (1.0 - p);
-                    let spread = 1.5 + ease * 11.0;
-                    let alpha = (1.0 - p) * 0.28 * opacity;
-                    let echo_rect = Rect::from_xywh(
-                        pill.left - spread,
-                        pill.top - spread,
-                        pill.width() + spread * 2.0,
-                        pill.height() + spread * 2.0,
-                    );
-                    self.brushes.brand_dynamic.SetColor(&hex(0x38BDF8, 1.0));
-                    self.brushes.brand_dynamic.SetOpacity(alpha);
-                    self.d2d_ctx.DrawRoundedRectangle(
-                        &D2D1_ROUNDED_RECT {
-                            rect: to_d2d_rect(echo_rect),
-                            radiusX: radius + spread,
-                            radiusY: radius + spread,
-                        },
-                        &self.brushes.brand_dynamic,
-                        1.1,
-                        None,
-                    );
-                }
-
                 // Expanding sonar ripple ring for high-priority notifications (calls / approvals / errors).
                 if state.ripple_phase > 0.0 && state.ripple_phase < 1.0
                     && let Some(notif) = state.selected_notification()
@@ -523,27 +525,6 @@ impl Renderer {
                     radiusY: (radius - 0.5).max(1.0),
                 };
                 match view {
-                    IslandView::IdleCompact
-                        if state.notifications.is_empty() && state.typing_energy > 0.04 =>
-                    {
-                        self.brushes.rim.SetOpacity(opacity);
-                        self.d2d_ctx
-                            .DrawRoundedRectangle(&border_rr, &self.brushes.rim, 0.85, None);
-                        // Sleek orbiting cyan arc hugging the round orb rim while typing!
-                        let cx = (pill.left + pill.right) * 0.5;
-                        let cy = (pill.top + pill.bottom) * 0.5;
-                        let arc_r = (pill.width().min(pill.height()) * 0.5) - 0.6;
-                        let sweep = 1.15 + state.typing_energy * 1.1;
-                        self.draw_orbit_arc(
-                            cx,
-                            cy,
-                            arc_r,
-                            state.typing_arc_angle,
-                            sweep,
-                            0x38BDF8,
-                            0.92 * state.typing_energy.min(1.0) * opacity,
-                        );
-                    }
                     IslandView::NotificationBanner | IslandView::ExpandedNotification => {
                         if let Some(notif) = state.selected_notification() {
                             let pulse = if notif.priority == NotificationPriority::High {
@@ -644,100 +625,44 @@ impl Renderer {
         }
     }
 
-    unsafe fn draw_orbit_arc(
-        &self,
-        cx: f32,
-        cy: f32,
-        r: f32,
-        start_angle: f32,
-        sweep_angle: f32,
-        color_rgb: u32,
-        opacity: f32,
-    ) {
-        let segments = 20;
-        unsafe {
-            let Ok(path) = self.d2d_factory.CreatePathGeometry() else {
-                return;
-            };
-            let Ok(sink) = path.Open() else {
-                return;
-            };
-            let a0 = start_angle;
-            sink.BeginFigure(
-                Vector2 {
-                    x: cx + r * a0.cos(),
-                    y: cy + r * a0.sin(),
-                },
-                windows::Win32::Graphics::Direct2D::Common::D2D1_FIGURE_BEGIN_HOLLOW,
-            );
-            for i in 1..=segments {
-                let a = start_angle + sweep_angle * (i as f32 / segments as f32);
-                sink.AddLine(Vector2 {
-                    x: cx + r * a.cos(),
-                    y: cy + r * a.sin(),
-                });
-            }
-            sink.EndFigure(windows::Win32::Graphics::Direct2D::Common::D2D1_FIGURE_END_OPEN);
-            if sink.Close().is_ok() {
-                self.brushes.brand_dynamic.SetColor(&hex(color_rgb, 1.0));
-                self.brushes.brand_dynamic.SetOpacity(opacity);
-                self.d2d_ctx
-                    .DrawGeometry(&path, &self.brushes.brand_dynamic, 1.8, None);
-            }
-        }
-    }
-
-    /// Draws the minimalist expressive round Grok Bot face inside the orb/compact pill.
+    /// Draws the minimalist flat round Grok Bot face inside the orb/compact pill.
     unsafe fn draw_grok_bot_face(
         &self,
         cx: f32,
         cy: f32,
         eye_scale_y: f32,
-        squash: f32,
         gaze_x: f32,
         gaze_y: f32,
         tint_rgb: u32,
         opacity: f32,
         happy: bool,
-        typing_energy: f32,
-        typing_phase: f32,
     ) {
         unsafe {
-            let sq = squash.clamp(-0.22, 0.28);
-            let eye_w: f32 = 6.2 * (1.0 + sq * 0.45);
-            let eye_h = (9.0 * eye_scale_y * (1.0 - sq * 0.35)).max(1.8);
+            let eye_w: f32 = 6.2;
+            let eye_h = (9.0 * eye_scale_y).max(1.8);
             let eye_r = (eye_w * 0.5).min(eye_h * 0.5);
             let spacing = 7.4;
 
             self.brushes.brand_dynamic.SetColor(&hex(tint_rgb, 1.0));
-            self.brushes
-                .eye_glow
-                .SetColor(&hex(tint_rgb, 0.26 + 0.16 * typing_energy));
+            self.brushes.eye_glow.SetColor(&hex(tint_rgb, 0.24));
             self.brushes.brand_dynamic.SetOpacity(opacity);
             self.brushes.eye_glow.SetOpacity(opacity);
 
-            for (idx, dir) in [-1.0f32, 1.0f32].into_iter().enumerate() {
-                let beat_bob = if typing_energy > 0.05 {
-                    ((typing_phase + idx as f32 * 0.85).sin()) * 0.9 * typing_energy
-                } else {
-                    0.0
-                };
+            for dir in [-1.0f32, 1.0f32] {
                 let ex = cx + dir * spacing + gaze_x.clamp(-4.8, 4.8);
-                let ey = cy + gaze_y.clamp(-3.5, 3.5) + beat_bob
-                    - typing_energy * 2.2
-                    + if happy { -0.8 } else { 0.0 };
+                let ey = cy + gaze_y.clamp(-3.5, 3.5) + if happy { -0.6 } else { 0.0 };
 
                 let halo = Rect::from_xywh(
-                    ex - eye_w * 0.5 - 2.4,
-                    ey - eye_h * 0.5 - 2.4,
-                    eye_w + 4.8,
-                    eye_h + 4.8,
+                    ex - eye_w * 0.5 - 2.2,
+                    ey - eye_h * 0.5 - 2.2,
+                    eye_w + 4.4,
+                    eye_h + 4.4,
                 );
                 self.d2d_ctx.FillRoundedRectangle(
                     &D2D1_ROUNDED_RECT {
                         rect: to_d2d_rect(halo),
-                        radiusX: eye_r + 2.4,
-                        radiusY: eye_r + 2.4,
+                        radiusX: eye_r + 2.2,
+                        radiusY: eye_r + 2.2,
                     },
                     &self.brushes.eye_glow,
                 );
@@ -752,33 +677,6 @@ impl Renderer {
                     &self.brushes.brand_dynamic,
                 );
             }
-
-            // Crisp 5-bar flat typing waveform dancing under the eyes while the user types!
-            if typing_energy > 0.06 {
-                let base_y = cy + 12.6;
-                let bar_w = 2.4;
-                let gap = 4.6;
-                for i in 0..5 {
-                    let phase = typing_phase * 1.15 + i as f32 * 0.92;
-                    let env = 1.0 - ((i as f32 - 2.0).abs() * 0.24);
-                    let amp = (phase.sin() * 0.5 + 0.5) * 0.8 + 0.2;
-                    let h = (2.2 + amp * 6.4 * env) * typing_energy.clamp(0.2, 1.0);
-                    let bx = cx + (i as f32 - 2.0) * gap - bar_w * 0.5;
-                    let color = if i == 2 { 0xE0F2FE } else { 0x38BDF8 };
-                    self.brushes.brand_dynamic.SetColor(&hex(color, 1.0));
-                    self.brushes
-                        .brand_dynamic
-                        .SetOpacity(typing_energy.min(1.0) * 0.95 * opacity);
-                    self.d2d_ctx.FillRoundedRectangle(
-                        &D2D1_ROUNDED_RECT {
-                            rect: to_d2d_rect(Rect::from_xywh(bx, base_y - h * 0.5, bar_w, h)),
-                            radiusX: bar_w * 0.5,
-                            radiusY: bar_w * 0.5,
-                        },
-                        &self.brushes.brand_dynamic,
-                    );
-                }
-            }
         }
     }
 
@@ -792,14 +690,11 @@ impl Renderer {
                     face_cx,
                     cy,
                     combined_eye_y,
-                    state.typing_squash.value,
                     state.gaze_x.value,
                     state.gaze_y.value,
                     notif.app.accent_rgb,
                     opacity,
                     false,
-                    0.0,
-                    state.typing_phase,
                 );
 
                 let badge = format!("{}", state.notifications.len());
@@ -823,7 +718,6 @@ impl Renderer {
                 let cx = (pill.left + pill.right) * 0.5;
                 let breath = 0.5 + 0.5 * state.float_phase.sin();
                 let eye_tint = match state.mood {
-                    BotMood::Typing => 0x7DD3FC,
                     BotMood::Sleepy => 0x94A3B8,
                     BotMood::Calm if state.system.charging => 0x6EE7B7,
                     BotMood::Calm => 0xE8F4FF,
@@ -832,14 +726,11 @@ impl Renderer {
                     cx,
                     cy,
                     combined_eye_y,
-                    state.typing_squash.value,
                     state.gaze_x.value,
                     state.gaze_y.value,
                     eye_tint,
                     opacity * (0.92 + 0.08 * breath),
                     state.system.charging,
-                    state.typing_energy,
-                    state.typing_phase,
                 );
             }
         }
@@ -883,13 +774,13 @@ impl Renderer {
                 return;
             };
             let icon_rect = Rect::from_xywh(pill.left + 14.0, pill.top + 15.0, 36.0, 36.0);
-            self.draw_app_badge(&notif.app, icon_rect, opacity);
+            self.draw_app_badge(&notif.app, notif.logo_id, icon_rect, opacity);
 
             self.brushes.white.SetOpacity(opacity);
             self.brushes.muted.SetOpacity(opacity);
 
             let text_left = icon_rect.right + 12.0;
-            let right_reserve = if state.notifications.len() > 1 { 42.0 } else { 18.0 };
+            let right_reserve = if state.notifications.len() > 1 { 48.0 } else { 18.0 };
             let text_w = (pill.right - right_reserve - text_left).max(40.0);
 
             // Title row with optional category tag chip (e.g. 通话 / 图片 / 待处理).
@@ -916,11 +807,11 @@ impl Renderer {
                 );
                 self.brushes.brand_dynamic.SetOpacity(0.95 * opacity);
                 self.draw_text(tag, &self.fmt_small_center, chip_rect, &self.brushes.brand_dynamic);
-                title_w = (text_w - chip_w - 6.0).max(40.0);
+                title_w = (text_w - chip_w - 8.0).max(40.0);
             }
 
             self.draw_text(
-                &truncate_chars(&notif.title, 16),
+                &truncate_chars(&notif.title, 20),
                 &self.fmt_title,
                 Rect::from_xywh(text_left, pill.top + 12.0, title_w, 20.0),
                 &self.brushes.white,
@@ -931,7 +822,7 @@ impl Renderer {
                 notif.body.clone()
             };
             self.draw_text(
-                &truncate_chars(&sub, 24),
+                &truncate_chars(&sub, 28),
                 &self.fmt_subtitle,
                 Rect::from_xywh(text_left, pill.top + 34.0, text_w, 18.0),
                 &self.brushes.muted,
@@ -1130,7 +1021,7 @@ impl Renderer {
 
             // Brand squircle badge on the left of the message body.
             let badge_rect = Rect::from_xywh(pill.left + 20.0, pill.top + 44.0, 42.0, 42.0);
-            self.draw_app_badge(&notif.app, badge_rect, opacity);
+            self.draw_app_badge(&notif.app, notif.logo_id, badge_rect, opacity);
 
             let text_left = badge_rect.right + 12.0;
             let text_w = (pill.right - 20.0 - text_left).max(80.0);
@@ -1438,8 +1329,24 @@ impl Renderer {
         }
     }
 
-    unsafe fn draw_app_badge(&self, app: &AppProfile, rect: Rect, opacity: f32) {
+    unsafe fn draw_app_badge(&self, app: &AppProfile, logo_id: u64, rect: Rect, opacity: f32) {
         unsafe {
+            let bmp = self
+                .builtin_icons
+                .get(&app.kind)
+                .or_else(|| (logo_id != 0).then(|| self.dynamic_logos.get(&logo_id)).flatten());
+            if let Some(bmp) = bmp {
+                let d2d_rect = to_d2d_rect(rect);
+                self.d2d_ctx.DrawBitmap(
+                    bmp,
+                    Some(&d2d_rect),
+                    opacity,
+                    D2D1_INTERPOLATION_MODE_LINEAR,
+                    None,
+                    None,
+                );
+                return;
+            }
             let cx = (rect.left + rect.right) * 0.5;
             let cy = (rect.top + rect.bottom) * 0.5;
             let s = rect.width().min(rect.height());
@@ -1738,6 +1645,46 @@ impl Renderer {
     }
 }
 
+unsafe fn create_d2d_bitmap(ctx: &ID2D1DeviceContext, img: &RgbaImage) -> Option<ID2D1Bitmap1> {
+    unsafe {
+        let props = D2D1_BITMAP_PROPERTIES1 {
+            pixelFormat: D2D1_PIXEL_FORMAT {
+                format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
+            },
+            dpiX: 96.0,
+            dpiY: 96.0,
+            bitmapOptions: Default::default(),
+            colorContext: std::mem::ManuallyDrop::new(None),
+        };
+        let size = D2D_SIZE_U {
+            width: img.width,
+            height: img.height,
+        };
+        ctx.CreateBitmap(size, Some(img.bgra.as_ptr().cast()), img.width * 4, &props)
+            .ok()
+    }
+}
+
+unsafe fn load_builtin_icons(ctx: &ID2D1DeviceContext) -> HashMap<AppKind, ID2D1Bitmap1> {
+    let mut map = HashMap::new();
+    for (kind, bytes) in [
+        (AppKind::WeChat, ICON_WECHAT),
+        (AppKind::QQ, ICON_QQ),
+        (AppKind::Orca, ICON_ORCA),
+        (AppKind::Discord, ICON_DISCORD),
+        (AppKind::Telegram, ICON_TELEGRAM),
+        (AppKind::Feishu, ICON_FEISHU),
+    ] {
+        if let Some(img) = decode_image_bytes_to_pbgra(bytes)
+            && let Some(bmp) = unsafe { create_d2d_bitmap(ctx, &img) }
+        {
+            map.insert(kind, bmp);
+        }
+    }
+    map
+}
+
 unsafe fn create_d3d_device() -> Result<ID3D11Device> {
     let mut device = None;
     let flags = D3D11_CREATE_DEVICE_BGRA_SUPPORT;
@@ -1796,5 +1743,363 @@ unsafe fn make_format(
         fmt.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING)?;
         fmt.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
         Ok(fmt)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::apps::adapt_notification;
+    use crate::state::NotificationItem;
+    use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize};
+    use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        CreateWindowExW, DestroyWindow, RegisterClassW, WNDCLASSW, WS_EX_NOREDIRECTIONBITMAP,
+        WS_EX_TOOLWINDOW, WS_POPUP,
+    };
+
+    unsafe extern "system" fn test_wndproc(
+        hwnd: HWND,
+        msg: u32,
+        wp: windows::Win32::Foundation::WPARAM,
+        lp: windows::Win32::Foundation::LPARAM,
+    ) -> windows::Win32::Foundation::LRESULT {
+        unsafe { windows::Win32::UI::WindowsAndMessaging::DefWindowProcW(hwnd, msg, wp, lp) }
+    }
+
+    #[test]
+    fn renderer_stress_all_views_apps_and_animations() {
+        unsafe {
+            let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+            let hinst = GetModuleHandleW(None).unwrap();
+            let class_name = w!("DynamicIslandTestRenderWindow");
+            let wc = WNDCLASSW {
+                lpfnWndProc: Some(test_wndproc),
+                hInstance: hinst.into(),
+                lpszClassName: class_name,
+                ..Default::default()
+            };
+            RegisterClassW(&wc);
+
+            let hwnd = CreateWindowExW(
+                WS_EX_TOOLWINDOW | WS_EX_NOREDIRECTIONBITMAP,
+                class_name,
+                w!("test"),
+                WS_POPUP,
+                0,
+                0,
+                CANVAS_W as i32,
+                CANVAS_H as i32,
+                None,
+                None,
+                Some(hinst.into()),
+                None,
+            )
+            .expect("create hidden test window");
+
+            let mut renderer = Renderer::new(hwnd, 96.0).expect("init renderer");
+            let mut state = IslandState::new();
+            let mut now = Instant::now();
+
+            // 1. Idle orb + gaze tracking + sleepy
+            for frame in 0..80 {
+                now += std::time::Duration::from_millis(8);
+                let idle_ms = if frame >= 60 { 35_000 } else { 100 };
+                state.update_user_interaction(
+                    (frame as f32 - 40.0) * 6.0,
+                    (frame as f32 - 20.0) * 4.0,
+                    180.0,
+                    idle_ms,
+                );
+                state.step(0.008, now);
+                renderer.render(&state, now).expect("render idle frame");
+            }
+
+            // 2. Push notifications for EVERY mainstream app adapter (normal, high-prio, empty, long)
+            let samples = [
+                ("微信", "WeChat", "产品群", "[5条] 小王: [图片] 这是一个测试消息内容非常长非常长非常长用来测试换行裁剪和边界情况"),
+                ("微信", "WeChat", "林夕", "邀请你语音通话"),
+                ("QQ", "QQ", "老张", "[语音] 在吗"),
+                ("Orca", "com.stablyai.orca", "Worker #1", "Needs you: confirm deployment"),
+                ("Orca", "com.stablyai.orca", "Build", "Error: failed to compile"),
+                ("飞书", "Feishu", "项目群", "@你 请确认文档"),
+                ("钉钉", "DingTalk", "考勤", "审批提醒"),
+                ("Telegram", "Telegram.TelegramDesktop", "Channel", "Hello"),
+                ("Discord", "com.squirrel.Discord.Discord", "Dev", "PR merged!"),
+                ("Slack", "Slack", "General", "mentioned you"),
+                ("Teams", "Teams", "Standup", "会议即将开始"),
+                ("Codex", "OpenAI.Codex_2p2nqsd0c76g0!App", "Task", "Done"),
+                ("VS Code", "Microsoft.VSCode", "Build", "Finished"),
+                ("Chrome", "Chrome", "Site", ""),
+                ("邮件", "Outlook", "Inbox", "新邮件"),
+                ("Steam", "Steam", "Game", "下载完成"),
+                ("未知应用", "Unknown.App", "", ""),
+            ];
+
+            for (i, (raw_name, aumid, title, body)) in samples.iter().enumerate() {
+                now += std::time::Duration::from_millis(16);
+                let adapted = adapt_notification(raw_name, aumid, title, body);
+                state.push_notification(
+                    NotificationItem {
+                        id: 100 + i as u32,
+                        app: adapted.app,
+                        title: adapted.title,
+                        body: adapted.body,
+                        tag: adapted.tag,
+                        priority: adapted.priority,
+                        time_label: "01:23".to_string(),
+                        app_logo: None,
+                        logo_id: 0,
+                        is_demo: false,
+                    },
+                    now,
+                );
+                // Render banner morph frames
+                for _ in 0..8 {
+                    now += std::time::Duration::from_millis(8);
+                    state.step(0.008, now);
+                    renderer.render(&state, now).expect("render banner frame");
+                }
+            }
+
+            // 3. Hover & expand notification card, browse prev/next, render every frame
+            state.hovered = true;
+            state.sync_targets(now);
+            for _ in 0..25 {
+                now += std::time::Duration::from_millis(8);
+                state.step(0.008, now);
+                renderer.render(&state, now).expect("render expanded notif");
+            }
+            for _ in 0..samples.len() {
+                state.select_next_notification();
+                now += std::time::Duration::from_millis(8);
+                state.step(0.008, now);
+                renderer.render(&state, now).expect("render next notif");
+            }
+            for _ in 0..samples.len() {
+                state.dismiss_selected_notification(now);
+                now += std::time::Duration::from_millis(8);
+                state.step(0.008, now);
+                renderer.render(&state, now).expect("render after dismiss");
+            }
+
+            // 4. Expanded status view + media compact + expanded media
+            state.hovered = true;
+            for _ in 0..10 {
+                now += std::time::Duration::from_millis(8);
+                state.step(0.008, now);
+                renderer.render(&state, now).expect("render expanded status");
+            }
+            state.media.active = true;
+            state.media.playing = true;
+            state.media.title = "测试歌曲名称超长测试测试".to_string();
+            state.media.artist = "测试歌手".to_string();
+            state.media.progress = Some(0.45);
+            for _ in 0..15 {
+                now += std::time::Duration::from_millis(8);
+                state.step(0.008, now);
+                renderer.render(&state, now).expect("render expanded media");
+            }
+            state.hovered = false;
+            for _ in 0..15 {
+                now += std::time::Duration::from_millis(8);
+                state.step(0.008, now);
+                renderer.render(&state, now).expect("render compact media");
+            }
+
+            // 5. Resize DPI
+            renderer.resize_for_dpi(144.0).expect("resize dpi");
+            renderer.render(&state, now).expect("render after dpi resize");
+
+            let _ = DestroyWindow(hwnd);
+            CoUninitialize();
+        }
+    }
+
+    #[test]
+    #[ignore]
+    fn capture_real_screenshots() {
+        use windows::Win32::Graphics::Direct2D::{
+            D2D1_BITMAP_OPTIONS_CPU_READ, D2D1_MAP_OPTIONS_READ,
+        };
+
+        unsafe fn save_frame(renderer: &Renderer, out_path: &std::path::Path) {
+            unsafe {
+                let Some(target) = &renderer.target_bmp else {
+                    return;
+                };
+                let px_size = target.GetPixelSize();
+                let props = D2D1_BITMAP_PROPERTIES1 {
+                    pixelFormat: D2D1_PIXEL_FORMAT {
+                        format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                        alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
+                    },
+                    dpiX: renderer.dpi,
+                    dpiY: renderer.dpi,
+                    bitmapOptions: D2D1_BITMAP_OPTIONS_CPU_READ | D2D1_BITMAP_OPTIONS_CANNOT_DRAW,
+                    colorContext: std::mem::ManuallyDrop::new(None),
+                };
+                let cpu_bmp = renderer
+                    .d2d_ctx
+                    .CreateBitmap(px_size, None, 0, &props)
+                    .expect("create cpu readback bmp");
+                cpu_bmp
+                    .CopyFromBitmap(None, target, None)
+                    .expect("copy target to cpu bmp");
+                let mapped = cpu_bmp
+                    .Map(D2D1_MAP_OPTIONS_READ)
+                    .expect("map cpu bmp");
+
+                let w = px_size.width as usize;
+                let h = px_size.height as usize;
+                let pitch = mapped.pitch as usize;
+                let mut raw = Vec::with_capacity(8 + w * h * 4);
+                raw.extend_from_slice(&(px_size.width).to_le_bytes());
+                raw.extend_from_slice(&(px_size.height).to_le_bytes());
+                for y in 0..h {
+                    let row = std::slice::from_raw_parts(mapped.bits.add(y * pitch), w * 4);
+                    raw.extend_from_slice(row);
+                }
+                let _ = cpu_bmp.Unmap();
+                if let Some(parent) = out_path.parent() {
+                    let _ = std::fs::create_dir_all(parent);
+                }
+                std::fs::write(out_path, raw).expect("write raw bgra frame");
+            }
+        }
+
+        unsafe {
+            let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+            let hinst = GetModuleHandleW(None).unwrap();
+            let class_name = w!("DynamicIslandCaptureWindow");
+            let wc = WNDCLASSW {
+                lpfnWndProc: Some(test_wndproc),
+                hInstance: hinst.into(),
+                lpszClassName: class_name,
+                ..Default::default()
+            };
+            RegisterClassW(&wc);
+
+            let dpi = 192.0f32; // crisp 2x Retina capture
+            let scale = dpi / 96.0;
+            let hwnd = CreateWindowExW(
+                WS_EX_TOOLWINDOW | WS_EX_NOREDIRECTIONBITMAP,
+                class_name,
+                w!("capture"),
+                WS_POPUP,
+                0,
+                0,
+                (CANVAS_W * scale) as i32,
+                (CANVAS_H * scale) as i32,
+                None,
+                None,
+                Some(hinst.into()),
+                None,
+            )
+            .expect("create capture window");
+
+            let out_dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join("target")
+                .join("screenshots");
+            let mut renderer = Renderer::new(hwnd, dpi).expect("init capture renderer");
+
+            let settle = |r: &mut Renderer, s: &mut IslandState, t: &mut Instant, steps: usize| {
+                for _ in 0..steps {
+                    *t += std::time::Duration::from_millis(8);
+                    s.step(0.008, *t);
+                    r.render(s, *t).expect("render capture frame");
+                }
+            };
+
+            let mut state = IslandState::new();
+            let mut now = Instant::now();
+            state.system.battery_percent = Some(86);
+            state.system.volume_percent = 65;
+            state.notif_status = NotificationAccessStatus::Active;
+
+            // 1. Pure round Grok Bot orb (looking slightly down-right)
+            state.update_user_interaction(160.0, 90.0, 184.0, 100);
+            settle(&mut renderer, &mut state, &mut now, 120);
+            save_frame(&renderer, &out_dir.join("01-orb.bgra"));
+
+            // 2. WeChat notification banner
+            let wx = adapt_notification("微信", "WeChat", "设计交流群", "[3条] 小陈: 这版扁平风灵动岛太干净了！");
+            state.push_notification(
+                NotificationItem {
+                    id: 1,
+                    app: wx.app,
+                    title: wx.title,
+                    body: wx.body,
+                    tag: wx.tag,
+                    priority: wx.priority,
+                    time_label: "01:28".to_string(),
+                    app_logo: None,
+                    logo_id: 0,
+                    is_demo: false,
+                },
+                now,
+            );
+            settle(&mut renderer, &mut state, &mut now, 100);
+            save_frame(&renderer, &out_dir.join("02-wechat.bgra"));
+
+            // 3. QQ notification banner
+            let qq = adapt_notification("QQ", "QQ", "老张", "[图片] 晚点一起开黑吗？");
+            state.push_notification(
+                NotificationItem {
+                    id: 2,
+                    app: qq.app,
+                    title: qq.title,
+                    body: qq.body,
+                    tag: qq.tag,
+                    priority: qq.priority,
+                    time_label: "01:28".to_string(),
+                    app_logo: None,
+                    logo_id: 0,
+                    is_demo: false,
+                },
+                now,
+            );
+            settle(&mut renderer, &mut state, &mut now, 100);
+            save_frame(&renderer, &out_dir.join("03-qq.bgra"));
+
+            // 4. Orca high-priority notification banner (with sonar ripple!)
+            let orca = adapt_notification("Orca", "com.stablyai.orca", "Dynamic Island PR", "Needs you: 请确认合并发布 v0.1.0");
+            state.push_notification(
+                NotificationItem {
+                    id: 3,
+                    app: orca.app,
+                    title: orca.title,
+                    body: orca.body,
+                    tag: orca.tag,
+                    priority: orca.priority,
+                    time_label: "01:29".to_string(),
+                    app_logo: None,
+                    logo_id: 0,
+                    is_demo: false,
+                },
+                now,
+            );
+            settle(&mut renderer, &mut state, &mut now, 65);
+            state.ripple_phase = 0.35;
+            state.pulse_phase = 1.2;
+            renderer.render(&state, now).expect("render orca ripple");
+            save_frame(&renderer, &out_dir.join("04-orca.bgra"));
+
+            // 5. Expanded multi-notification card (‹ 1 / 3 ›)
+            state.hovered = true;
+            state.sync_targets(now);
+            settle(&mut renderer, &mut state, &mut now, 100);
+            save_frame(&renderer, &out_dir.join("05-expanded-notif.bgra"));
+
+            // 6. Expanded status view (clock, battery, volume, active listener)
+            state.clear_all_notifications(now);
+            state.hovered = true;
+            state.sync_targets(now);
+            settle(&mut renderer, &mut state, &mut now, 100);
+            save_frame(&renderer, &out_dir.join("06-expanded-status.bgra"));
+
+            let _ = DestroyWindow(hwnd);
+            CoUninitialize();
+        }
     }
 }

@@ -14,7 +14,27 @@ use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoUn
 use windows::Win32::System::Threading::CreateMutexW;
 use windows::core::w;
 
+fn install_panic_logger() {
+    std::panic::set_hook(Box::new(|info| {
+        let mut msg = format!("PANIC: {info}\n");
+        if let Some(loc) = info.location() {
+            msg.push_str(&format!("LOCATION: {}:{}:{}\n", loc.file(), loc.line(), loc.column()));
+        }
+        let path = std::env::var_os("LOCALAPPDATA")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(std::env::temp_dir)
+            .join("DynamicIsland")
+            .join("panic.log");
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let _ = std::fs::write(&path, msg);
+    }));
+}
+
 fn main() {
+    install_panic_logger();
+
     unsafe {
         // Prevent launching duplicate overlay instances.
         let _mutex = CreateMutexW(None, false, w!("Local\\KumoPixelDynamicIslandSingleton"));
