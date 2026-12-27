@@ -45,22 +45,19 @@ cargo run --release
 
 > **提示**：右键系统托盘图标 → **发送测试通知**，无需配置稀疏包即可立即预览通知横幅与展开动画。
 
-## 开启真实 Windows 系统通知监听（Sparse Package 稀疏包）
+## 开启全部 Windows 系统通知接管（Sparse Package 稀疏包）
 
-Windows 规定调用 `UserNotificationListener` 的应用必须拥有**包标识（Package Identity）**并经过用户授权。直接作为普通 `.exe` 运行时，程序会自动降级，不会报错，媒体控制、状态面板和测试通知仍可正常使用。
+Windows 规定调用 `UserNotificationListener` 的应用必须拥有**包标识（Package Identity）**并经过用户授权。直接作为普通 `.exe` 运行时，程序会自动降级，不会报错，媒体控制、状态面板和多条测试通知仍可正常使用。
 
-如需在本地开启真实系统通知监听：
+已内置完整双向同步（新消息弹出、多条翻页 `‹ 1 / N ›`、单条关闭、一键全部清空、与 Windows 通知中心同步移除）。如需接管真实系统通知：
 
-1. 编译 Release 版本：
+1. 用**管理员 PowerShell** 在仓库根目录执行一条命令（会自动启用 `--features sparse-package` 编译、生成自签名开发证书、打包签名并注册稀疏包）：
    ```powershell
-   cargo build --release
+   .\packaging\register-sparse.ps1 -Build
    ```
-2. 运行脚本生成自签名开发证书并注册稀疏包：
-   ```powershell
-   .\packaging\register-sparse.ps1
-   ```
-3. 取消注释 [`packaging/app.manifest`](./packaging/app.manifest) 中的 `<msix ... />` 节点，并重新执行 `cargo build --release`。
-4. 启动 `dynamic-island.exe`，在弹出的系统权限提示中允许读取通知。
+   （也可先普通权限运行 `.\packaging\register-sparse.ps1 -PackOnly` 仅打包签名。）
+2. 启动 `target\release\dynamic-island.exe`，在弹出的系统权限提示中点击**允许**。
+3. **不想看到右下角重复系统弹窗？** Windows 不允许第三方应用直接劫持/吞掉系统原生 Toast，建议右键托盘图标 → **打开勿扰 / 专注模式设置** 开启勿扰模式（或只关闭对应应用的「显示通知横幅」并保留「通知中心」），即可由灵动岛接管所有消息展示。
 
 ## 开源协议
 

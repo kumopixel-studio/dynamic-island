@@ -1,13 +1,14 @@
-//! Background worker for Windows toast notification monitoring via UserNotificationListener.
+//! Background worker for full two-way Windows toast notification sync via
+//! `UserNotificationListener`.
 //!
 //! Note: Windows requires Package Identity (MSIX or Sparse Package) and user consent
-//! to access `UserNotificationListener`. When run as an unpackaged `.exe`, this worker
-//! gracefully reports `NotificationAccessStatus::NeedsPackageIdentity` instead of failing.
+//! to access `UserNotificationListener`. Run `packaging/register-sparse.ps1 -Build`
+//! to enable real system notification takeover.
 
 use std::collections::HashSet;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use windows::UI::Notifications::Management::{
     UserNotificationListener, UserNotificationListenerAccessStatus,
@@ -19,14 +20,18 @@ use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx, CoUninit
 use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
 
 use crate::state::{NotificationAccessStatus, NotificationItem};
+use crate::system::local_time_strings;
 
 pub enum NotifCommand {
     Dismiss(u32),
+    ClearAll,
+    RetryAccess,
 }
 
 pub enum NotifEvent {
     Status(NotificationAccessStatus),
     Added(NotificationItem),
+    RemovedIds(Vec<u32>),
 }
 
 pub struct NotificationWorker {
@@ -73,7 +78,6 @@ fn run_notif_loop(
             NotificationAccessStatus::NeedsPackageIdentity,
         ));
         post_wakeup(hwnd_raw, notify_msg);
-        // Drain channel quietly until shutdown so sender doesn't block or error.
         while rx_cmd.recv().is_ok() {}
         return;
     }
@@ -87,36 +91,59 @@ fn run_notif_loop(
         }
     };
 
-    let access = listener
-        .RequestAccessAsync()
-        .and_then(|op| op.join())
-        .unwrap_or(UserNotificationListenerAccessStatus::Unspecified);
-
-    if access != UserNotificationListenerAccessStatus::Allowed {
-        let _ = tx_event.send(NotifEvent::Status(
-            NotificationAccessStatus::PermissionDenied,
-        ));
-        post_wakeup(hwnd_raw, notify_msg);
-        return;
-    }
-
-    let _ = tx_event.send(NotifEvent::Status(NotificationAccessStatus::Active));
+    let mut active = request_access(&listener);
+    let mut last_retry = Instant::now();
+    let _ = tx_event.send(NotifEvent::Status(if active {
+        NotificationAccessStatus::Active
+    } else {
+        NotificationAccessStatus::PermissionDenied
+    }));
     post_wakeup(hwnd_raw, notify_msg);
 
-    let mut seen_ids: HashSet<u32> = HashSet::new();
+    let mut known_ids: HashSet<u32> = HashSet::new();
     let mut first_pass = true;
 
     loop {
+        let mut force_retry = false;
         while let Ok(cmd) = rx_cmd.try_recv() {
-            let NotifCommand::Dismiss(id) = cmd;
-            let _ = listener.RemoveNotification(id);
-            seen_ids.remove(&id);
+            match cmd {
+                NotifCommand::Dismiss(id) => {
+                    if active {
+                        let _ = listener.RemoveNotification(id);
+                    }
+                    known_ids.remove(&id);
+                }
+                NotifCommand::ClearAll => {
+                    if active {
+                        let _ = listener.ClearNotifications();
+                    }
+                    known_ids.clear();
+                }
+                NotifCommand::RetryAccess => {
+                    force_retry = true;
+                }
+            }
         }
 
-        if let Ok(op) = listener.GetNotificationsAsync(NotificationKinds::Toast)
+        if !active && (force_retry || last_retry.elapsed() >= Duration::from_secs(5)) {
+            last_retry = Instant::now();
+            let now_active = request_access(&listener);
+            if now_active {
+                active = true;
+                first_pass = false;
+                let _ = tx_event.send(NotifEvent::Status(NotificationAccessStatus::Active));
+                post_wakeup(hwnd_raw, notify_msg);
+            }
+        }
+
+        if active
+            && let Ok(op) = listener.GetNotificationsAsync(NotificationKinds::Toast)
             && let Ok(list) = op.join()
         {
             let count = list.Size().unwrap_or(0);
+            let mut current_ids: HashSet<u32> = HashSet::with_capacity(count as usize);
+            let mut pushed_any = false;
+
             for idx in 0..count {
                 let Ok(notif) = list.GetAt(idx) else {
                     continue;
@@ -124,10 +151,13 @@ fn run_notif_loop(
                 let Ok(id) = notif.Id() else {
                     continue;
                 };
-                if !seen_ids.insert(id) {
+                current_ids.insert(id);
+
+                if known_ids.contains(&id) {
                     continue;
                 }
-                // On initial startup snapshot, record existing notifications without popping banners.
+
+                // On first snapshot, remember existing notifications so startup doesn't flood banners.
                 if first_pass {
                     continue;
                 }
@@ -140,27 +170,61 @@ fn run_notif_loop(
                     .unwrap_or_else(|_| "系统".to_string());
 
                 let (title, body) = extract_toast_text(&notif);
+                let (time_label, _) = local_time_strings();
                 if tx_event
                     .send(NotifEvent::Added(NotificationItem {
                         id,
                         app_name,
                         title,
                         body,
+                        time_label,
                         is_demo: false,
                     }))
                     .is_err()
                 {
                     return;
                 }
+                pushed_any = true;
+            }
+
+            // Two-way sync: remove notifications that were already cleared in Windows Action Center.
+            let removed: Vec<u32> = known_ids
+                .difference(&current_ids)
+                .copied()
+                .collect();
+            if !removed.is_empty() {
+                let _ = tx_event.send(NotifEvent::RemovedIds(removed));
+                pushed_any = true;
+            }
+
+            known_ids = current_ids;
+            first_pass = false;
+
+            if pushed_any {
                 post_wakeup(hwnd_raw, notify_msg);
             }
-            first_pass = false;
         }
 
-        match rx_cmd.recv_timeout(Duration::from_millis(1500)) {
+        let wait_dur = if active {
+            Duration::from_millis(500)
+        } else {
+            Duration::from_millis(1500)
+        };
+        match rx_cmd.recv_timeout(wait_dur) {
             Ok(NotifCommand::Dismiss(id)) => {
-                let _ = listener.RemoveNotification(id);
-                seen_ids.remove(&id);
+                if active {
+                    let _ = listener.RemoveNotification(id);
+                }
+                known_ids.remove(&id);
+            }
+            Ok(NotifCommand::ClearAll) => {
+                if active {
+                    let _ = listener.ClearNotifications();
+                }
+                known_ids.clear();
+            }
+            Ok(NotifCommand::RetryAccess) => {
+                last_retry = Instant::now() - Duration::from_secs(10);
             }
             Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
             Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
@@ -168,14 +232,18 @@ fn run_notif_loop(
     }
 }
 
+fn request_access(listener: &UserNotificationListener) -> bool {
+    listener
+        .RequestAccessAsync()
+        .and_then(|op| op.join())
+        .map(|s| s == UserNotificationListenerAccessStatus::Allowed)
+        .unwrap_or(false)
+}
+
 fn extract_toast_text(notif: &windows::UI::Notifications::UserNotification) -> (String, String) {
-    let binding = notif
-        .Notification()
-        .and_then(|n| n.Visual())
-        .and_then(|v| {
-            KnownNotificationBindings::ToastGeneric()
-                .and_then(|name| v.GetBinding(&name))
-        });
+    let binding = notif.Notification().and_then(|n| n.Visual()).and_then(|v| {
+        KnownNotificationBindings::ToastGeneric().and_then(|name| v.GetBinding(&name))
+    });
 
     let Ok(binding) = binding else {
         return ("通知".to_string(), String::new());

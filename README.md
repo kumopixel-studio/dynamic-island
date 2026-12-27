@@ -45,22 +45,20 @@ The release binary is compiled as a single stripped executable (~258 KB) in `tar
 
 > **Tip:** Right-click the tray icon and choose **发送测试通知** (Show Test Notification) to immediately preview the Dynamic Island notification banner and expanded view.
 
-## Enabling Real Windows Toast Notifications (Sparse Package)
+## Enabling Full Windows Toast Notification Takeover (Sparse Package)
 
-Windows requires apps calling `UserNotificationListener` to have a **Package Identity** and user consent. When run as a plain unpackaged `.exe`, Dynamic Island gracefully skips toast listening and still provides media controls, system status, animations, and demo notifications.
+Windows requires apps calling `UserNotificationListener` to have a **Package Identity** and user consent. When run as a plain unpackaged `.exe`, Dynamic Island gracefully falls back while still providing media controls, system status, animations, and multi-message demo previews.
 
-To enable system toast notifications locally:
+Full two-way sync is built in (real-time polling, multi-message `‹ 1 / N ›` pagination, single dismiss, clear-all, and automatic removal when dismissed in Windows Action Center). To enable real system notifications locally:
 
-1. Build the release binary:
+1. In an **elevated (Administrator) PowerShell**, run:
    ```powershell
-   cargo build --release
+   .\packaging\register-sparse.ps1 -Build
    ```
-2. Run the helper script (creates a self-signed dev certificate, packs `packaging/AppxManifest.xml`, signs it, and registers the Sparse Package pointing at `target\release`):
-   ```powershell
-   .\packaging\register-sparse.ps1
-   ```
-3. Uncomment the `<msix ... />` block in [`packaging/app.manifest`](./packaging/app.manifest) and rebuild `cargo build --release`.
-4. Launch `dynamic-island.exe` and accept the Windows notification access prompt.
+   This compiles with `--features sparse-package` (embedding `packaging/app.msix.manifest`), creates & trusts a self-signed dev certificate, packs & signs `DynamicIsland.msix`, and registers the Sparse Package pointing at `target\release`.
+   (You can also run `.\packaging\register-sparse.ps1 -PackOnly` without elevation to just pack & sign.)
+2. Launch `target\release\dynamic-island.exe` and allow notification access when prompted.
+3. **Avoid duplicate bottom-right banners:** Windows does not expose a public API to suppress other apps' native Toast popups directly. Right-click the tray icon → **打开勿扰 / 专注模式设置** and turn on Do Not Disturb / Focus (or disable only the toast banner while keeping Notification Center enabled per app) so notifications still flow into Dynamic Island.
 
 ## License
 

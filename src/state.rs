@@ -29,6 +29,7 @@ pub struct NotificationItem {
     pub app_name: String,
     pub title: String,
     pub body: String,
+    pub time_label: String,
     pub is_demo: bool,
 }
 
@@ -87,6 +88,7 @@ impl Default for SystemSnapshot {
 pub struct IslandState {
     pub media: MediaInfo,
     pub notifications: Vec<NotificationItem>,
+    pub selected_notif_index: usize,
     pub notif_status: NotificationAccessStatus,
     pub system: SystemSnapshot,
 
@@ -113,6 +115,7 @@ impl IslandState {
         Self {
             media: MediaInfo::default(),
             notifications: Vec::new(),
+            selected_notif_index: 0,
             notif_status: NotificationAccessStatus::Checking,
             system: SystemSnapshot::default(),
             hovered: false,
@@ -139,9 +142,10 @@ impl IslandState {
             return;
         }
         self.notifications.insert(0, item);
-        if self.notifications.len() > 20 {
-            self.notifications.truncate(20);
+        if self.notifications.len() > 30 {
+            self.notifications.truncate(30);
         }
+        self.selected_notif_index = 0;
         self.banner_until = Some(now + Duration::from_secs(5));
         self.sync_targets(now);
     }
@@ -149,29 +153,101 @@ impl IslandState {
     pub fn push_demo_notification(&mut self, now: Instant) {
         let id = self.next_demo_id;
         self.next_demo_id = self.next_demo_id.wrapping_add(1);
+        let (time_label, _) = crate::system::local_time_strings();
+        let (app_name, title, body) = match id % 3 {
+            0 => (
+                "灵动岛",
+                "欢迎使用灵动岛",
+                "悬停或点击即可展开，支持浏览多条消息与一键清空。",
+            ),
+            1 => (
+                "微信",
+                "Kumo 工作室",
+                "新的版本已经准备就绪，可以点击「关闭」或翻页查看下一条。",
+            ),
+            _ => (
+                "系统通知",
+                "下载已完成",
+                "dynamic-island.exe 已编译完成（约 260 KB）。",
+            ),
+        };
         self.push_notification(
             NotificationItem {
                 id,
-                app_name: "灵动岛".to_string(),
-                title: "欢迎使用灵动岛".to_string(),
-                body: "悬停或点击即可展开，点击右上角「关闭」清除通知。".to_string(),
+                app_name: app_name.to_string(),
+                title: title.to_string(),
+                body: body.to_string(),
+                time_label,
                 is_demo: true,
             },
             now,
         );
     }
 
-    pub fn dismiss_top_notification(&mut self, now: Instant) -> Option<NotificationItem> {
+    pub fn selected_notification(&self) -> Option<&NotificationItem> {
         if self.notifications.is_empty() {
             return None;
         }
-        let removed = self.notifications.remove(0);
+        let idx = self.selected_notif_index.min(self.notifications.len() - 1);
+        self.notifications.get(idx)
+    }
+
+    pub fn select_prev_notification(&mut self) {
+        if self.selected_notif_index > 0 {
+            self.selected_notif_index -= 1;
+        }
+    }
+
+    pub fn select_next_notification(&mut self) {
+        if self.selected_notif_index + 1 < self.notifications.len() {
+            self.selected_notif_index += 1;
+        }
+    }
+
+    pub fn dismiss_selected_notification(&mut self, now: Instant) -> Option<NotificationItem> {
         if self.notifications.is_empty() {
+            return None;
+        }
+        let idx = self.selected_notif_index.min(self.notifications.len() - 1);
+        let removed = self.notifications.remove(idx);
+        if self.notifications.is_empty() {
+            self.selected_notif_index = 0;
             self.banner_until = None;
             self.prefer_notifications_tab = false;
+        } else if self.selected_notif_index >= self.notifications.len() {
+            self.selected_notif_index = self.notifications.len() - 1;
         }
         self.sync_targets(now);
         Some(removed)
+    }
+
+    pub fn remove_notifications_by_ids(&mut self, ids: &[u32], now: Instant) -> bool {
+        if ids.is_empty() {
+            return false;
+        }
+        let before = self.notifications.len();
+        self.notifications
+            .retain(|n| n.is_demo || !ids.contains(&n.id));
+        if self.notifications.len() == before {
+            return false;
+        }
+        if self.notifications.is_empty() {
+            self.selected_notif_index = 0;
+            self.banner_until = None;
+            self.prefer_notifications_tab = false;
+        } else if self.selected_notif_index >= self.notifications.len() {
+            self.selected_notif_index = self.notifications.len() - 1;
+        }
+        self.sync_targets(now);
+        true
+    }
+
+    pub fn clear_all_notifications(&mut self, now: Instant) {
+        self.notifications.clear();
+        self.selected_notif_index = 0;
+        self.banner_until = None;
+        self.prefer_notifications_tab = false;
+        self.sync_targets(now);
     }
 
     pub fn is_hidden(&self) -> bool {
@@ -229,7 +305,13 @@ impl IslandState {
             IslandView::MediaCompact => (232.0, 36.0, 18.0, 0.0),
             IslandView::NotificationBanner => (348.0, 62.0, 22.0, 0.5),
             IslandView::ExpandedMedia => (388.0, 126.0, 28.0, 1.0),
-            IslandView::ExpandedNotification => (388.0, 118.0, 26.0, 1.0),
+            IslandView::ExpandedNotification => {
+                if self.notifications.len() > 1 {
+                    (388.0, 132.0, 26.0, 1.0)
+                } else {
+                    (388.0, 118.0, 26.0, 1.0)
+                }
+            }
             IslandView::ExpandedStatus => (368.0, 112.0, 26.0, 1.0),
         };
 
@@ -276,8 +358,29 @@ impl IslandState {
                 if btns.dismiss.contains(x, y) {
                     return HitAction::DismissNotification;
                 }
+                if self.notifications.len() > 1 {
+                    if btns.clear_all.contains(x, y) {
+                        return HitAction::ClearAllNotifications;
+                    }
+                    if btns.notif_prev.contains(x, y) {
+                        return HitAction::PrevNotification;
+                    }
+                    if btns.notif_next.contains(x, y) {
+                        return HitAction::NextNotification;
+                    }
+                }
                 if self.media_tracking_enabled && self.media.active && btns.tab.contains(x, y) {
                     return HitAction::SwitchTab;
+                }
+            }
+            IslandView::ExpandedStatus => {
+                if matches!(
+                    self.notif_status,
+                    NotificationAccessStatus::NeedsPackageIdentity
+                        | NotificationAccessStatus::PermissionDenied
+                ) && btns.status_footer.contains(x, y)
+                {
+                    return HitAction::OpenNotificationSettings;
                 }
             }
             IslandView::NotificationBanner => {
@@ -349,9 +452,33 @@ mod tests {
         state.hovered = true;
         assert_eq!(state.current_view(t0), IslandView::ExpandedNotification);
 
-        let removed = state.dismiss_top_notification(t0);
+        let removed = state.dismiss_selected_notification(t0);
         assert!(removed.is_some());
         assert_eq!(state.current_view(t0), IslandView::ExpandedStatus);
+    }
+
+    #[test]
+    fn multiple_notifications_browse_and_clear() {
+        let mut state = IslandState::new();
+        let t0 = Instant::now();
+        state.push_demo_notification(t0);
+        state.push_demo_notification(t0);
+        state.push_demo_notification(t0);
+        assert_eq!(state.notifications.len(), 3);
+        assert_eq!(state.selected_notif_index, 0);
+
+        state.select_next_notification();
+        assert_eq!(state.selected_notif_index, 1);
+        state.select_next_notification();
+        assert_eq!(state.selected_notif_index, 2);
+        state.select_next_notification();
+        assert_eq!(state.selected_notif_index, 2);
+        state.select_prev_notification();
+        assert_eq!(state.selected_notif_index, 1);
+
+        state.clear_all_notifications(t0);
+        assert!(state.notifications.is_empty());
+        assert_eq!(state.selected_notif_index, 0);
     }
 
     #[test]

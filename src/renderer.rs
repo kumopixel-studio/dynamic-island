@@ -623,7 +623,7 @@ impl Renderer {
 
     unsafe fn draw_notification_banner(&self, state: &IslandState, pill: Rect, opacity: f32) {
         unsafe {
-            let Some(notif) = state.notifications.first() else {
+            let Some(notif) = state.selected_notification() else {
                 return;
             };
             self.brushes.accent_blue.SetOpacity(opacity);
@@ -646,7 +646,8 @@ impl Renderer {
             );
 
             let text_left = icon_rect.right + 12.0;
-            let text_w = (pill.right - 20.0 - text_left).max(40.0);
+            let right_reserve = if state.notifications.len() > 1 { 42.0 } else { 20.0 };
+            let text_w = (pill.right - right_reserve - text_left).max(40.0);
             self.draw_text(
                 &truncate_chars(&notif.title, 18),
                 &self.fmt_title,
@@ -654,16 +655,35 @@ impl Renderer {
                 &self.brushes.white,
             );
             let sub = if notif.body.is_empty() {
-                notif.app_name.as_str()
+                format!("{} · {}", notif.app_name, notif.time_label)
             } else {
-                notif.body.as_str()
+                notif.body.clone()
             };
             self.draw_text(
-                &truncate_chars(sub, 24),
+                &truncate_chars(&sub, 24),
                 &self.fmt_subtitle,
                 Rect::from_xywh(text_left, pill.top + 32.0, text_w, 18.0),
                 &self.brushes.muted,
             );
+
+            if state.notifications.len() > 1 {
+                let badge = Rect::from_xywh(pill.right - 34.0, pill.top + 22.0, 20.0, 18.0);
+                self.brushes.accent_red.SetOpacity(0.92 * opacity);
+                self.d2d_ctx.FillRoundedRectangle(
+                    &D2D1_ROUNDED_RECT {
+                        rect: to_d2d_rect(badge),
+                        radiusX: 9.0,
+                        radiusY: 9.0,
+                    },
+                    &self.brushes.accent_red,
+                );
+                self.draw_text(
+                    &format!("{}", state.notifications.len()),
+                    &self.fmt_small_center,
+                    badge,
+                    &self.brushes.white,
+                );
+            }
         }
     }
 
@@ -769,7 +789,7 @@ impl Renderer {
     unsafe fn draw_expanded_notification(&self, state: &IslandState, pill: Rect, opacity: f32) {
         unsafe {
             let btns = expanded_buttons(pill);
-            let Some(notif) = state.notifications.first() else {
+            let Some(notif) = state.selected_notification() else {
                 self.draw_expanded_status(state, pill, opacity);
                 return;
             };
@@ -778,17 +798,36 @@ impl Renderer {
             self.brushes.accent_blue.SetOpacity(opacity);
             self.brushes.surface.SetOpacity(opacity);
 
-            let header = if state.notifications.len() > 1 {
-                format!("{} · 还有 {} 条", notif.app_name, state.notifications.len() - 1)
+            let total = state.notifications.len();
+            let header = format!("{} · {}", notif.app_name, notif.time_label);
+            let header_w = if total > 1 {
+                pill.width() - 170.0
             } else {
-                notif.app_name.clone()
+                pill.width() - 104.0
             };
             self.draw_text(
                 &truncate_chars(&header, 20),
                 &self.fmt_small,
-                Rect::from_xywh(pill.left + 20.0, pill.top + 14.0, pill.width() - 120.0, 22.0),
+                Rect::from_xywh(pill.left + 20.0, pill.top + 14.0, header_w, 22.0),
                 &self.brushes.accent_blue,
             );
+
+            if total > 1 {
+                self.d2d_ctx.FillRoundedRectangle(
+                    &D2D1_ROUNDED_RECT {
+                        rect: to_d2d_rect(btns.clear_all),
+                        radiusX: 10.0,
+                        radiusY: 10.0,
+                    },
+                    &self.brushes.surface,
+                );
+                self.draw_text(
+                    "全部清空",
+                    &self.fmt_small_center,
+                    btns.clear_all,
+                    &self.brushes.muted,
+                );
+            }
 
             self.d2d_ctx.FillRoundedRectangle(
                 &D2D1_ROUNDED_RECT {
@@ -803,15 +842,38 @@ impl Renderer {
             self.draw_text(
                 &truncate_chars(&notif.title, 22),
                 &self.fmt_title,
-                Rect::from_xywh(pill.left + 20.0, pill.top + 44.0, pill.width() - 40.0, 24.0),
+                Rect::from_xywh(pill.left + 20.0, pill.top + 43.0, pill.width() - 40.0, 24.0),
                 &self.brushes.white,
             );
             self.draw_text(
-                &truncate_chars(&notif.body, 32),
+                &truncate_chars(&notif.body, 34),
                 &self.fmt_subtitle,
-                Rect::from_xywh(pill.left + 20.0, pill.top + 70.0, pill.width() - 40.0, 26.0),
+                Rect::from_xywh(pill.left + 20.0, pill.top + 68.0, pill.width() - 40.0, 24.0),
                 &self.brushes.muted,
             );
+
+            if total > 1 {
+                let idx = state.selected_notif_index.min(total - 1);
+                let prev_brush = if idx > 0 {
+                    &self.brushes.white
+                } else {
+                    &self.brushes.subtle
+                };
+                let next_brush = if idx + 1 < total {
+                    &self.brushes.white
+                } else {
+                    &self.brushes.subtle
+                };
+                self.draw_chevron_icon(btns.notif_prev, false, prev_brush);
+                self.draw_chevron_icon(btns.notif_next, true, next_brush);
+                let cx = (pill.left + pill.right) * 0.5;
+                self.draw_text(
+                    &format!("{} / {}", idx + 1, total),
+                    &self.fmt_small_center,
+                    Rect::from_xywh(cx - 26.0, pill.bottom - 31.0, 52.0, 22.0),
+                    &self.brushes.muted,
+                );
+            }
         }
     }
 
@@ -1065,6 +1127,19 @@ impl Renderer {
                 },
                 brush,
             );
+        }
+    }
+
+    unsafe fn draw_chevron_icon(&self, rect: Rect, right: bool, brush: &ID2D1SolidColorBrush) {
+        let cx = (rect.left + rect.right) * 0.5;
+        let cy = (rect.top + rect.bottom) * 0.5;
+        let dir = if right { 1.0 } else { -1.0 };
+        let p1 = Vector2 { x: cx - dir * 2.2, y: cy - 4.2 };
+        let p2 = Vector2 { x: cx + dir * 2.4, y: cy };
+        let p3 = Vector2 { x: cx - dir * 2.2, y: cy + 4.2 };
+        unsafe {
+            self.d2d_ctx.DrawLine(p1, p2, brush, 1.8, None);
+            self.d2d_ctx.DrawLine(p2, p3, brush, 1.8, None);
         }
     }
 

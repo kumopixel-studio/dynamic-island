@@ -99,6 +99,10 @@ pub enum HitAction {
     PlayPause,
     NextTrack,
     DismissNotification,
+    ClearAllNotifications,
+    PrevNotification,
+    NextNotification,
+    OpenNotificationSettings,
     SwitchTab,
 }
 
@@ -114,6 +118,10 @@ pub struct ExpandedButtons {
     pub play_pause: Rect,
     pub next: Rect,
     pub dismiss: Rect,
+    pub clear_all: Rect,
+    pub notif_prev: Rect,
+    pub notif_next: Rect,
+    pub status_footer: Rect,
     pub tab: Rect,
 }
 
@@ -124,7 +132,11 @@ pub fn expanded_buttons(pill: Rect) -> ExpandedButtons {
         prev: Rect::from_xywh(center_x - 56.0, btn_y, 32.0, 28.0),
         play_pause: Rect::from_xywh(center_x - 18.0, btn_y - 2.0, 36.0, 32.0),
         next: Rect::from_xywh(center_x + 24.0, btn_y, 32.0, 28.0),
-        dismiss: Rect::from_xywh(pill.right - 74.0, pill.top + 14.0, 58.0, 24.0),
+        dismiss: Rect::from_xywh(pill.right - 68.0, pill.top + 13.0, 50.0, 24.0),
+        clear_all: Rect::from_xywh(pill.right - 138.0, pill.top + 13.0, 64.0, 24.0),
+        notif_prev: Rect::from_xywh(center_x - 52.0, pill.bottom - 31.0, 28.0, 22.0),
+        notif_next: Rect::from_xywh(center_x + 24.0, pill.bottom - 31.0, 28.0, 22.0),
+        status_footer: Rect::from_xywh(pill.left + 16.0, pill.top + 76.0, pill.width() - 32.0, 30.0),
         tab: Rect::from_xywh(pill.right - 46.0, pill.top + 14.0, 30.0, 22.0),
     }
 }
@@ -163,12 +175,16 @@ mod tests {
 
     #[test]
     fn expanded_buttons_fit_inside_pill() {
-        let pill = Rect::from_xywh(40.0, 10.0, 380.0, 118.0);
+        let pill = Rect::from_xywh(40.0, 14.0, 388.0, 130.0);
         let btns = expanded_buttons(pill);
         assert!(pill.contains(btns.prev.left, btns.prev.top));
         assert!(pill.contains(btns.play_pause.right, btns.play_pause.bottom));
         assert!(pill.contains(btns.next.right, btns.next.bottom));
         assert!(pill.contains(btns.dismiss.right, btns.dismiss.bottom));
+        assert!(pill.contains(btns.clear_all.left, btns.clear_all.top));
+        assert!(pill.contains(btns.notif_prev.left, btns.notif_prev.bottom));
+        assert!(pill.contains(btns.notif_next.right, btns.notif_next.bottom));
+        assert!(pill.contains(btns.status_footer.right, btns.status_footer.bottom));
         assert!(pill.contains(btns.tab.right, btns.tab.bottom));
     }
 }

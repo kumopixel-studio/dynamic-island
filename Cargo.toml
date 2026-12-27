@@ -13,6 +13,12 @@ categories = ["gui", "os::windows-apis"]
 name = "dynamic-island"
 path = "src/main.rs"
 
+[features]
+default = []
+# Enable embedded MSIX Sparse Package identity in the executable manifest.
+# Only build with this feature when registering packaging/AppxManifest.xml.
+sparse-package = []
+
 [dependencies.windows]
 version = "0.101.0"
 features = [

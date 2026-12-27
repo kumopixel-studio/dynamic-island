@@ -4,6 +4,7 @@ use std::path::PathBuf;
 
 fn main() {
     println!("cargo:rerun-if-changed=packaging/app.manifest");
+    println!("cargo:rerun-if-changed=packaging/app.msix.manifest");
     println!("cargo:rerun-if-changed=build.rs");
 
     if env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
@@ -11,7 +12,13 @@ fn main() {
     }
 
     let manifest_dir = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap());
-    let manifest_path = manifest_dir.join("packaging").join("app.manifest");
+    let use_msix = env::var_os("CARGO_FEATURE_SPARSE_PACKAGE").is_some();
+    let manifest_name = if use_msix {
+        "app.msix.manifest"
+    } else {
+        "app.manifest"
+    };
+    let manifest_path = manifest_dir.join("packaging").join(manifest_name);
 
     // Link the side-by-side application manifest on MSVC targets without external crates.
     if env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") && manifest_path.exists() {

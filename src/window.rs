@@ -14,6 +14,7 @@ use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::KeyboardAndMouse::{TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent};
 use windows::Win32::UI::Shell::{
     NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NOTIFYICONDATAW, Shell_NotifyIconW,
+    ShellExecuteW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CW_USEDEFAULT, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu,
@@ -45,8 +46,12 @@ const WM_NOTIF_UPDATE: u32 = WM_APP + 3;
 
 const MENU_TOGGLE_EXPAND: usize = 1001;
 const MENU_DEMO_NOTIF: usize = 1002;
-const MENU_AUTO_HIDE_FS: usize = 1003;
-const MENU_MEDIA_TRACK: usize = 1004;
+const MENU_CLEAR_NOTIFS: usize = 1003;
+const MENU_OPEN_NOTIF_SETTINGS: usize = 1004;
+const MENU_OPEN_FOCUS_SETTINGS: usize = 1005;
+const MENU_RETRY_NOTIF_ACCESS: usize = 1006;
+const MENU_AUTO_HIDE_FS: usize = 1007;
+const MENU_MEDIA_TRACK: usize = 1008;
 const MENU_EXIT: usize = 1099;
 
 const HOVER_LEAVE_DEBOUNCE: Duration = Duration::from_millis(110);
@@ -123,11 +128,24 @@ impl AppData {
                 let _ = self.media.tx_cmd.send(MediaCommand::Next);
             }
             HitAction::DismissNotification => {
-                if let Some(removed) = self.state.dismiss_top_notification(now)
+                if let Some(removed) = self.state.dismiss_selected_notification(now)
                     && !removed.is_demo
                 {
                     let _ = self.notifs.tx_cmd.send(NotifCommand::Dismiss(removed.id));
                 }
+            }
+            HitAction::ClearAllNotifications => {
+                self.state.clear_all_notifications(now);
+                let _ = self.notifs.tx_cmd.send(NotifCommand::ClearAll);
+            }
+            HitAction::PrevNotification => {
+                self.state.select_prev_notification();
+            }
+            HitAction::NextNotification => {
+                self.state.select_next_notification();
+            }
+            HitAction::OpenNotificationSettings => {
+                open_windows_uri(self.hwnd, w!("ms-settings:notifications"));
             }
             HitAction::SwitchTab => {
                 self.state.prefer_notifications_tab = !self.state.prefer_notifications_tab;
@@ -158,6 +176,9 @@ impl AppData {
             match ev {
                 NotifEvent::Status(status) => self.state.notif_status = status,
                 NotifEvent::Added(item) => self.state.push_notification(item, now),
+                NotifEvent::RemovedIds(ids) => {
+                    self.state.remove_notifications_by_ids(&ids, now);
+                }
             }
             changed = true;
         }
@@ -178,6 +199,27 @@ impl AppData {
             };
             let _ = AppendMenuW(menu, MF_STRING, MENU_TOGGLE_EXPAND, expand_label);
             let _ = AppendMenuW(menu, MF_STRING, MENU_DEMO_NOTIF, w!("发送测试通知"));
+            let _ = AppendMenuW(menu, MF_STRING, MENU_CLEAR_NOTIFS, w!("清空所有通知"));
+            let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
+
+            let _ = AppendMenuW(
+                menu,
+                MF_STRING,
+                MENU_OPEN_NOTIF_SETTINGS,
+                w!("打开系统通知设置"),
+            );
+            let _ = AppendMenuW(
+                menu,
+                MF_STRING,
+                MENU_OPEN_FOCUS_SETTINGS,
+                w!("打开勿扰 / 专注模式设置"),
+            );
+            let _ = AppendMenuW(
+                menu,
+                MF_STRING,
+                MENU_RETRY_NOTIF_ACCESS,
+                w!("重新检测通知权限"),
+            );
             let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
 
             let fs_flags = if self.state.auto_hide_fullscreen {
@@ -220,6 +262,20 @@ impl AppData {
                 MENU_DEMO_NOTIF => {
                     self.state.push_demo_notification(now);
                     self.mark_dirty(now);
+                }
+                MENU_CLEAR_NOTIFS => {
+                    self.state.clear_all_notifications(now);
+                    let _ = self.notifs.tx_cmd.send(NotifCommand::ClearAll);
+                    self.mark_dirty(now);
+                }
+                MENU_OPEN_NOTIF_SETTINGS => {
+                    open_windows_uri(self.hwnd, w!("ms-settings:notifications"));
+                }
+                MENU_OPEN_FOCUS_SETTINGS => {
+                    open_windows_uri(self.hwnd, w!("ms-settings:quiethours"));
+                }
+                MENU_RETRY_NOTIF_ACCESS => {
+                    let _ = self.notifs.tx_cmd.send(NotifCommand::RetryAccess);
                 }
                 MENU_AUTO_HIDE_FS => {
                     self.state.auto_hide_fullscreen = !self.state.auto_hide_fullscreen;
@@ -380,6 +436,19 @@ pub fn run() -> Result<()> {
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
         drop(Box::from_raw(app_ptr));
         Ok(())
+    }
+}
+
+fn open_windows_uri(hwnd: HWND, uri: PCWSTR) {
+    unsafe {
+        let _ = ShellExecuteW(
+            Some(hwnd),
+            w!("open"),
+            uri,
+            PCWSTR::null(),
+            PCWSTR::null(),
+            windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL,
+        );
     }
 }
 
