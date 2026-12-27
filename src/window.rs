@@ -395,13 +395,19 @@ pub fn run() -> Result<()> {
             }
 
             let animating = app_ref.needs_render || app_ref.state.needs_animation(now);
-            let timeout_ms = match (animating, app_ref.hover_leave_deadline) {
-                (true, _) => 100,
-                (false, Some(deadline)) => deadline
+            let idle_wakeup = if !animating {
+                app_ref.state.next_idle_wakeup(now)
+            } else {
+                None
+            };
+            let timeout_ms = match (animating, app_ref.hover_leave_deadline, idle_wakeup) {
+                (true, _, _) => 100,
+                (false, Some(deadline), _) => deadline
                     .saturating_duration_since(now)
                     .as_millis()
                     .clamp(1, 200) as u32,
-                (false, None) => INFINITE,
+                (false, None, Some(dur)) => dur.as_millis().clamp(16, 6000) as u32,
+                (false, None, None) => INFINITE,
             };
 
             let wait_res = if animating {
@@ -426,6 +432,12 @@ pub fn run() -> Result<()> {
                 app_ref.state.step(dt, frame_now);
                 let _ = app_ref.renderer.render(&app_ref.state, frame_now);
                 app_ref.needs_render = false;
+            } else if wait_res == windows::Win32::Foundation::WAIT_TIMEOUT && !animating {
+                // Wake up calmly to trigger the Grok Bot blink animation.
+                let wake_now = Instant::now();
+                app_ref.state.step(0.008, wake_now);
+                app_ref.last_frame = wake_now;
+                app_ref.needs_render = true;
             } else if animating {
                 // Keep last_frame fresh if woken by input or timeout.
                 app_ref.last_frame = Instant::now();

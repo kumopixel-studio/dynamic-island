@@ -4,8 +4,7 @@
 
   <!--
     To enable real Windows Toast notification listening via UserNotificationListener,
-    build with `cargo build --release --features sparse-package`, which embeds
-    packaging/app.msix.manifest (placing <msix> directly under <assembly>).
+    build with the sparse-package Cargo feature, which embeds packaging/app.msix.manifest.
   -->
 
   <compatibility xmlns="urn:schemas-microsoft-com:compatibility.v1">

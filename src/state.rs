@@ -2,6 +2,7 @@
 
 use std::time::{Duration, Instant};
 
+use crate::apps::{AppProfile, NotificationPriority, adapt_notification};
 use crate::spring::{CANVAS_W, ExpandedButtons, HitAction, Rect, Spring, TOP_MARGIN, expanded_buttons};
 
 #[derive(Debug, Clone)]
@@ -26,9 +27,11 @@ pub struct MediaInfo {
 #[derive(Debug, Clone)]
 pub struct NotificationItem {
     pub id: u32,
-    pub app_name: String,
+    pub app: AppProfile,
     pub title: String,
     pub body: String,
+    pub tag: Option<String>,
+    pub priority: NotificationPriority,
     pub time_label: String,
     pub is_demo: bool,
 }
@@ -102,6 +105,15 @@ pub struct IslandState {
     pub next_demo_id: u32,
     pub eq_phase: f32,
 
+    // Expressive Grok Bot compact face animation state.
+    pub next_blink_at: Instant,
+    pub blink_started_at: Option<Instant>,
+    pub blink_double: bool,
+    pub eye_scale_y: f32,
+    pub gaze_x: Spring,
+    pub gaze_y: Spring,
+    pub pulse_phase: f32,
+
     pub width: Spring,
     pub height: Spring,
     pub top: Spring,
@@ -112,6 +124,7 @@ pub struct IslandState {
 
 impl IslandState {
     pub fn new() -> Self {
+        let now = Instant::now();
         Self {
             media: MediaInfo::default(),
             notifications: Vec::new(),
@@ -126,6 +139,13 @@ impl IslandState {
             banner_until: None,
             next_demo_id: 900_000,
             eq_phase: 0.0,
+            next_blink_at: now + Duration::from_millis(2600),
+            blink_started_at: None,
+            blink_double: false,
+            eye_scale_y: 1.0,
+            gaze_x: Spring::new(0.0, 180.0, 22.0),
+            gaze_y: Spring::new(0.0, 180.0, 22.0),
+            pulse_phase: 0.0,
             // Tuned spring constants for crisp, Apple-like fluid morphing without jitter.
             width: Spring::new(104.0, 320.0, 29.0),
             height: Spring::new(30.0, 320.0, 29.0),
@@ -141,12 +161,19 @@ impl IslandState {
             *existing = item;
             return;
         }
+        let duration = match item.priority {
+            NotificationPriority::High => Duration::from_secs(10),
+            NotificationPriority::Normal => Duration::from_secs(5),
+        };
         self.notifications.insert(0, item);
         if self.notifications.len() > 30 {
             self.notifications.truncate(30);
         }
         self.selected_notif_index = 0;
-        self.banner_until = Some(now + Duration::from_secs(5));
+        self.banner_until = Some(now + duration);
+        // Trigger an alert blink when a new message arrives.
+        self.blink_started_at = Some(now);
+        self.blink_double = false;
         self.sync_targets(now);
     }
 
@@ -154,29 +181,31 @@ impl IslandState {
         let id = self.next_demo_id;
         self.next_demo_id = self.next_demo_id.wrapping_add(1);
         let (time_label, _) = crate::system::local_time_strings();
-        let (app_name, title, body) = match id % 3 {
+        let (raw_app, aumid, raw_title, raw_body) = match id % 4 {
             0 => (
-                "灵动岛",
-                "欢迎使用灵动岛",
-                "悬停或点击即可展开，支持浏览多条消息与一键清空。",
-            ),
-            1 => (
                 "微信",
-                "Kumo 工作室",
-                "新的版本已经准备就绪，可以点击「关闭」或翻页查看下一条。",
+                "WeChat",
+                "设计交流群",
+                "[3条] 小陈: 这版灵动岛动效真丝滑！",
             ),
-            _ => (
-                "系统通知",
-                "下载已完成",
-                "dynamic-island.exe 已编译完成（约 260 KB）。",
+            1 => ("QQ", "QQ", "老张", "[图片] 晚点一起开黑吗？"),
+            2 => (
+                "Orca",
+                "com.stablyai.orca",
+                "动态岛构建任务",
+                "Needs you: 请确认是否合并 PR #12",
             ),
+            _ => ("微信", "WeChat", "林夕", "邀请你语音通话…"),
         };
+        let adapted = adapt_notification(raw_app, aumid, raw_title, raw_body);
         self.push_notification(
             NotificationItem {
                 id,
-                app_name: app_name.to_string(),
-                title: title.to_string(),
-                body: body.to_string(),
+                app: adapted.app,
+                title: adapted.title,
+                body: adapted.body,
+                tag: adapted.tag,
+                priority: adapted.priority,
                 time_label,
                 is_demo: true,
             },
@@ -297,19 +326,19 @@ impl IslandState {
         let (w, h, r, exp) = match self.current_view(now) {
             IslandView::IdleCompact => {
                 if self.notifications.is_empty() {
-                    (126.0, 34.0, 17.0, 0.0)
+                    (118.0, 34.0, 17.0, 0.0)
                 } else {
-                    (164.0, 34.0, 17.0, 0.0)
+                    (152.0, 34.0, 17.0, 0.0)
                 }
             }
             IslandView::MediaCompact => (232.0, 36.0, 18.0, 0.0),
-            IslandView::NotificationBanner => (348.0, 62.0, 22.0, 0.5),
+            IslandView::NotificationBanner => (368.0, 66.0, 23.0, 0.5),
             IslandView::ExpandedMedia => (388.0, 126.0, 28.0, 1.0),
             IslandView::ExpandedNotification => {
                 if self.notifications.len() > 1 {
-                    (388.0, 132.0, 26.0, 1.0)
+                    (396.0, 138.0, 28.0, 1.0)
                 } else {
-                    (388.0, 118.0, 26.0, 1.0)
+                    (396.0, 124.0, 28.0, 1.0)
                 }
             }
             IslandView::ExpandedStatus => (368.0, 112.0, 26.0, 1.0),
@@ -407,10 +436,80 @@ impl IslandState {
         self.radius.step(dt);
         self.expand_t.step(dt);
         self.opacity.step(dt);
+        self.gaze_x.step(dt);
+        self.gaze_y.step(dt);
+
+        // Drive natural Grok Bot blink cycle & gentle subtle eye drift.
+        self.update_blink(now);
 
         if self.media_tracking_enabled && self.media.active && self.media.playing && !self.is_hidden() {
             self.eq_phase = (self.eq_phase + dt * 5.2) % std::f32::consts::TAU;
         }
+        if self.has_high_priority_alert(now) && !self.is_hidden() {
+            self.pulse_phase = (self.pulse_phase + dt * 4.5) % std::f32::consts::TAU;
+        } else {
+            self.pulse_phase = 0.0;
+        }
+    }
+
+    fn update_blink(&mut self, now: Instant) {
+        if self.blink_started_at.is_none() && now >= self.next_blink_at {
+            self.blink_started_at = Some(now);
+            let seed = self.next_blink_at.elapsed().subsec_nanos()
+                ^ (now.elapsed().as_nanos() as u32)
+                ^ self.next_demo_id;
+            self.blink_double = seed.is_multiple_of(4);
+            // Subtle glance drift between blinks.
+            let drift = ((seed % 5) as f32 - 2.0) * 1.1;
+            self.gaze_x.set_target(drift);
+            self.gaze_y.set_target(if seed % 3 == 0 { 0.8 } else { 0.0 });
+        }
+
+        if let Some(start) = self.blink_started_at {
+            let ms = now.saturating_duration_since(start).as_secs_f32() * 1000.0;
+            let single = 160.0;
+            let total = if self.blink_double { 370.0 } else { single };
+            if ms >= total {
+                self.blink_started_at = None;
+                self.eye_scale_y = 1.0;
+                let extra = (self.next_demo_id as u64 * 7919 + ms as u64 * 31) % 2400;
+                self.next_blink_at = now + Duration::from_millis(3200 + extra);
+            } else {
+                let local = if ms <= single {
+                    ms
+                } else if ms < 210.0 {
+                    // Brief pause between double blink.
+                    self.eye_scale_y = 1.0;
+                    return;
+                } else {
+                    ms - 210.0
+                };
+                let t = (local / single).clamp(0.0, 1.0);
+                // Smooth close-and-open curve (ease sin^2).
+                let close = (t * std::f32::consts::PI).sin();
+                self.eye_scale_y = 1.0 - 0.90 * close * close;
+            }
+        } else {
+            self.eye_scale_y = 1.0;
+        }
+    }
+
+    pub fn has_high_priority_alert(&self, now: Instant) -> bool {
+        self.has_active_banner(now)
+            && self
+                .selected_notification()
+                .map(|n| n.priority == NotificationPriority::High)
+                .unwrap_or(false)
+    }
+
+    pub fn next_idle_wakeup(&self, now: Instant) -> Option<Duration> {
+        if self.is_hidden() || self.hovered || self.pinned_expanded {
+            return None;
+        }
+        if self.blink_started_at.is_some() {
+            return Some(Duration::from_millis(8));
+        }
+        Some(self.next_blink_at.saturating_duration_since(now).max(Duration::from_millis(16)))
     }
 
     pub fn needs_animation(&self, now: Instant) -> bool {
@@ -419,12 +518,17 @@ impl IslandState {
             || !self.top.is_settled()
             || !self.radius.is_settled()
             || !self.expand_t.is_settled()
-            || !self.opacity.is_settled();
+            || !self.opacity.is_settled()
+            || !self.gaze_x.is_settled()
+            || !self.gaze_y.is_settled();
 
         let eq_animating =
             self.media_tracking_enabled && self.media.active && self.media.playing && !self.is_hidden();
 
-        springs_moving || eq_animating || self.has_active_banner(now)
+        let blinking = self.blink_started_at.is_some() && !self.is_hidden();
+        let high_prio = self.has_high_priority_alert(now) && !self.is_hidden();
+
+        springs_moving || eq_animating || blinking || high_prio || self.has_active_banner(now)
     }
 }
 

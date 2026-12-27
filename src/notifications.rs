@@ -19,6 +19,7 @@ use windows::Win32::Storage::Packaging::Appx::GetCurrentPackageFullName;
 use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx, CoUninitialize};
 use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
 
+use crate::apps::adapt_notification;
 use crate::state::{NotificationAccessStatus, NotificationItem};
 use crate::system::local_time_strings;
 
@@ -162,21 +163,30 @@ fn run_notif_loop(
                     continue;
                 }
 
-                let app_name = notif
-                    .AppInfo()
-                    .and_then(|a| a.DisplayInfo())
-                    .and_then(|d| d.DisplayName())
+                let app_info = notif.AppInfo().ok();
+                let raw_app_name = app_info
+                    .as_ref()
+                    .and_then(|a| a.DisplayInfo().ok())
+                    .and_then(|d| d.DisplayName().ok())
                     .map(|s| s.to_string_lossy())
-                    .unwrap_or_else(|_| "系统".to_string());
+                    .unwrap_or_default();
+                let aumid = app_info
+                    .as_ref()
+                    .and_then(|a| a.AppUserModelId().ok())
+                    .map(|s| s.to_string_lossy())
+                    .unwrap_or_default();
 
-                let (title, body) = extract_toast_text(&notif);
+                let (raw_title, raw_body) = extract_toast_text(&notif);
+                let adapted = adapt_notification(&raw_app_name, &aumid, &raw_title, &raw_body);
                 let (time_label, _) = local_time_strings();
                 if tx_event
                     .send(NotifEvent::Added(NotificationItem {
                         id,
-                        app_name,
-                        title,
-                        body,
+                        app: adapted.app,
+                        title: adapted.title,
+                        body: adapted.body,
+                        tag: adapted.tag,
+                        priority: adapted.priority,
                         time_label,
                         is_demo: false,
                     }))

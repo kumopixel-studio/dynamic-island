@@ -23,12 +23,13 @@ Only **one** crate dependency: [`windows`](https://crates.io/crates/windows) (`w
 ```text
 src/
 ├── main.rs            # Single-instance mutex, COM init, entry point
+├── apps.rs            # App adapters (WeChat, QQ, Orca, Feishu, DingTalk, Telegram, Discord, Codex, etc.)
 ├── spring.rs          # Damped spring physics & pill hit-test geometry
-├── state.rs           # Shared island state machine & view transitions
-├── renderer.rs        # D3D11 + DirectComposition + Direct2D + DirectWrite
-├── window.rs          # Win32 overlay window, timers, tray menu
+├── state.rs           # Shared state machine & Grok Bot blink/gaze animations
+├── renderer.rs        # D3D11 + DirectComposition + Direct2D + vector brand badges
+├── window.rs          # Win32 overlay window, VSync frame loop, tray menu
 ├── media.rs           # Background SMTC media worker + WIC thumbnail decode
-├── notifications.rs   # Background UserNotificationListener worker
+├── notifications.rs   # Background UserNotificationListener two-way sync worker
 └── system.rs          # Fullscreen, battery, volume, and local clock probes
 ```
 

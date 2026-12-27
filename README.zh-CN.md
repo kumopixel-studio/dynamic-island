@@ -23,12 +23,13 @@
 ```text
 src/
 ├── main.rs            # 单实例互斥锁、COM 初始化与入口
+├── apps.rs            # 主流应用通知适配（微信/QQ/Orca/飞书/钉钉/Telegram/Discord/Codex 等）
 ├── spring.rs          # 阻尼弹簧物理引擎与命中测试几何计算
-├── state.rs           # 灵动岛状态机与视图切换逻辑
-├── renderer.rs        # D3D11 + DirectComposition + Direct2D + DirectWrite 渲染
-├── window.rs          # Win32 置顶透明窗口、定时器与系统托盘菜单
+├── state.rs           # 灵动岛状态机与 Grok Bot 眨眼/微表情动画
+├── renderer.rs        # D3D11 + DirectComposition + Direct2D 渲染与矢量品牌图标
+├── window.rs          # Win32 置顶透明窗口、VSync 帧循环与系统托盘菜单
 ├── media.rs           # 后台 SMTC 媒体监听线程 + WIC 封面解码
-├── notifications.rs   # 后台 UserNotificationListener 通知监听线程
+├── notifications.rs   # 后台 UserNotificationListener 双向同步线程
 └── system.rs          # 全屏检测、电池、音量与本地时间读取
 ```
 

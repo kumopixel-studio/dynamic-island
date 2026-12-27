@@ -34,9 +34,10 @@ use windows::Win32::Graphics::DirectComposition::{
 use windows::Win32::Graphics::DirectWrite::{
     DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL,
     DWRITE_FONT_WEIGHT_MEDIUM, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_WEIGHT_SEMI_BOLD,
-    DWRITE_MEASURING_MODE_NATURAL, DWRITE_PARAGRAPH_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_CENTER,
+    DWRITE_MEASURING_MODE_NATURAL, DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
+    DWRITE_PARAGRAPH_ALIGNMENT_NEAR, DWRITE_TEXT_ALIGNMENT_CENTER,
     DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_TEXT_ALIGNMENT_TRAILING, DWRITE_WORD_WRAPPING_NO_WRAP,
-    DWriteCreateFactory, IDWriteFactory, IDWriteTextFormat,
+    DWRITE_WORD_WRAPPING_WRAP, DWriteCreateFactory, IDWriteFactory, IDWriteTextFormat,
 };
 use windows::Win32::Graphics::Dxgi::Common::{
     DXGI_ALPHA_MODE_PREMULTIPLIED, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC,
@@ -49,6 +50,7 @@ use windows::Win32::Graphics::Dxgi::{
 };
 use windows::core::{HSTRING, Interface, Result, w};
 
+use crate::apps::{AppKind, AppProfile, NotificationPriority};
 use crate::spring::{CANVAS_H, CANVAS_W, Rect, expanded_buttons};
 use crate::state::{IslandState, IslandView, NotificationAccessStatus, RgbaImage, truncate_chars};
 use crate::system::local_time_strings;
@@ -82,13 +84,13 @@ struct Brushes {
     muted: ID2D1SolidColorBrush,
     subtle: ID2D1SolidColorBrush,
     surface: ID2D1SolidColorBrush,
-    accent_blue: ID2D1SolidColorBrush,
     accent_red: ID2D1SolidColorBrush,
     accent_green: ID2D1SolidColorBrush,
     accent_yellow: ID2D1SolidColorBrush,
     accent_pink: ID2D1SolidColorBrush,
-    lens_bg: ID2D1SolidColorBrush,
-    lens_core: ID2D1SolidColorBrush,
+    brand_dynamic: ID2D1SolidColorBrush,
+    dark_ink: ID2D1SolidColorBrush,
+    eye_glow: ID2D1SolidColorBrush,
     art_bg: ID2D1SolidColorBrush,
 }
 
@@ -102,13 +104,13 @@ impl Brushes {
                 muted: ctx.CreateSolidColorBrush(&rgba(1.0, 1.0, 1.0, 0.68), None)?,
                 subtle: ctx.CreateSolidColorBrush(&rgba(1.0, 1.0, 1.0, 0.14), None)?,
                 surface: ctx.CreateSolidColorBrush(&rgba(1.0, 1.0, 1.0, 0.12), None)?,
-                accent_blue: ctx.CreateSolidColorBrush(&hex(0x0A84FF, 1.0), None)?,
                 accent_red: ctx.CreateSolidColorBrush(&hex(0xFF453A, 1.0), None)?,
                 accent_green: ctx.CreateSolidColorBrush(&hex(0x30D158, 1.0), None)?,
                 accent_yellow: ctx.CreateSolidColorBrush(&hex(0xFFD60A, 1.0), None)?,
                 accent_pink: ctx.CreateSolidColorBrush(&hex(0xF472B6, 1.0), None)?,
-                lens_bg: ctx.CreateSolidColorBrush(&hex(0x161820, 1.0), None)?,
-                lens_core: ctx.CreateSolidColorBrush(&hex(0x3B82F6, 0.65), None)?,
+                brand_dynamic: ctx.CreateSolidColorBrush(&hex(0x0A84FF, 1.0), None)?,
+                dark_ink: ctx.CreateSolidColorBrush(&hex(0x0D1117, 1.0), None)?,
+                eye_glow: ctx.CreateSolidColorBrush(&hex(0xD8F3FF, 0.24), None)?,
                 art_bg: ctx.CreateSolidColorBrush(&hex(0x23242A, 1.0), None)?,
             })
         }
@@ -131,6 +133,7 @@ pub struct Renderer {
 
     fmt_title: IDWriteTextFormat,
     fmt_subtitle: IDWriteTextFormat,
+    fmt_body_wrap: IDWriteTextFormat,
     fmt_small: IDWriteTextFormat,
     fmt_small_center: IDWriteTextFormat,
     fmt_small_right: IDWriteTextFormat,
@@ -218,6 +221,9 @@ impl Renderer {
 
             let fmt_title = make_format(&dwrite, 13.5, DWRITE_FONT_WEIGHT_SEMI_BOLD)?;
             let fmt_subtitle = make_format(&dwrite, 11.5, DWRITE_FONT_WEIGHT_NORMAL)?;
+            let fmt_body_wrap = make_format(&dwrite, 11.5, DWRITE_FONT_WEIGHT_NORMAL)?;
+            fmt_body_wrap.SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP)?;
+            fmt_body_wrap.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR)?;
             let fmt_small = make_format(&dwrite, 11.0, DWRITE_FONT_WEIGHT_MEDIUM)?;
             let fmt_small_center = make_format(&dwrite, 11.0, DWRITE_FONT_WEIGHT_MEDIUM)?;
             fmt_small_center.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER)?;
@@ -240,6 +246,7 @@ impl Renderer {
                 brushes,
                 fmt_title,
                 fmt_subtitle,
+                fmt_body_wrap,
                 fmt_small,
                 fmt_small_center,
                 fmt_small_right,
@@ -442,7 +449,7 @@ impl Renderer {
                     std::mem::ManuallyDrop::drop(&mut mask_drop);
                 }
 
-                // Subtle hairline specular rim drawn on top so edges stay razor-sharp.
+                // Subtle hairline specular rim (tinted with active app brand color during alerts).
                 let border_rr = D2D1_ROUNDED_RECT {
                     rect: to_d2d_rect(Rect {
                         left: pill.left + 0.5,
@@ -453,9 +460,44 @@ impl Renderer {
                     radiusX: (radius - 0.5).max(1.0),
                     radiusY: (radius - 0.5).max(1.0),
                 };
-                self.brushes.rim.SetOpacity(opacity);
-                self.d2d_ctx
-                    .DrawRoundedRectangle(&border_rr, &self.brushes.rim, 0.85, None);
+                match view {
+                    IslandView::NotificationBanner | IslandView::ExpandedNotification => {
+                        if let Some(notif) = state.selected_notification() {
+                            let pulse = if notif.priority == NotificationPriority::High {
+                                0.35 + 0.35 * (state.pulse_phase.sin() * 0.5 + 0.5)
+                            } else {
+                                0.32
+                            };
+                            self.brushes
+                                .brand_dynamic
+                                .SetColor(&hex(notif.app.accent_rgb, 1.0));
+                            self.brushes.brand_dynamic.SetOpacity(pulse * opacity);
+                            self.d2d_ctx.DrawRoundedRectangle(
+                                &border_rr,
+                                &self.brushes.brand_dynamic,
+                                if notif.priority == NotificationPriority::High {
+                                    1.3
+                                } else {
+                                    0.95
+                                },
+                                None,
+                            );
+                        } else {
+                            self.brushes.rim.SetOpacity(opacity);
+                            self.d2d_ctx.DrawRoundedRectangle(
+                                &border_rr,
+                                &self.brushes.rim,
+                                0.85,
+                                None,
+                            );
+                        }
+                    }
+                    _ => {
+                        self.brushes.rim.SetOpacity(opacity);
+                        self.d2d_ctx
+                            .DrawRoundedRectangle(&border_rr, &self.brushes.rim, 0.85, None);
+                    }
+                }
             }
 
             let _ = self.d2d_ctx.EndDraw(None, None);
@@ -519,71 +561,122 @@ impl Renderer {
         }
     }
 
+    /// Draws the minimalist expressive Grok Bot face inside the compact idle pill.
+    unsafe fn draw_grok_bot_face(
+        &self,
+        cx: f32,
+        cy: f32,
+        eye_scale_y: f32,
+        gaze_x: f32,
+        gaze_y: f32,
+        tint_rgb: u32,
+        opacity: f32,
+        happy: bool,
+    ) {
+        unsafe {
+            let eye_w: f32 = 7.6;
+            let eye_h = (11.2 * eye_scale_y).max(1.9);
+            let eye_r = (eye_w * 0.5).min(eye_h * 0.5);
+            let spacing = 11.5;
+
+            self.brushes.brand_dynamic.SetColor(&hex(tint_rgb, 1.0));
+            self.brushes.eye_glow.SetColor(&hex(tint_rgb, 0.22));
+            self.brushes.brand_dynamic.SetOpacity(opacity);
+            self.brushes.eye_glow.SetOpacity(opacity);
+
+            for dir in [-1.0f32, 1.0f32] {
+                let ex = cx + dir * spacing + gaze_x;
+                let ey = cy + gaze_y + if happy { -0.5 } else { 0.0 };
+
+                // Soft outer eye halo gives the bot face its warm luminous feel.
+                let halo = Rect::from_xywh(
+                    ex - eye_w * 0.5 - 2.2,
+                    ey - eye_h * 0.5 - 2.2,
+                    eye_w + 4.4,
+                    eye_h + 4.4,
+                );
+                self.d2d_ctx.FillRoundedRectangle(
+                    &D2D1_ROUNDED_RECT {
+                        rect: to_d2d_rect(halo),
+                        radiusX: eye_r + 2.2,
+                        radiusY: eye_r + 2.2,
+                    },
+                    &self.brushes.eye_glow,
+                );
+
+                let eye = Rect::from_xywh(ex - eye_w * 0.5, ey - eye_h * 0.5, eye_w, eye_h);
+                self.d2d_ctx.FillRoundedRectangle(
+                    &D2D1_ROUNDED_RECT {
+                        rect: to_d2d_rect(eye),
+                        radiusX: eye_r,
+                        radiusY: eye_r,
+                    },
+                    &self.brushes.brand_dynamic,
+                );
+            }
+        }
+    }
+
     unsafe fn draw_idle_compact(&self, state: &IslandState, pill: Rect, opacity: f32) {
         unsafe {
             let cy = (pill.top + pill.bottom) * 0.5;
-            let lx = pill.left + 20.0;
-            self.brushes.lens_bg.SetOpacity(opacity);
-            self.brushes.lens_core.SetOpacity(opacity);
-            self.d2d_ctx.FillRoundedRectangle(
-                &D2D1_ROUNDED_RECT {
-                    rect: to_d2d_rect(Rect::from_xywh(lx - 5.0, cy - 5.0, 10.0, 10.0)),
-                    radiusX: 5.0,
-                    radiusY: 5.0,
-                },
-                &self.brushes.lens_bg,
-            );
-            self.d2d_ctx.FillRoundedRectangle(
-                &D2D1_ROUNDED_RECT {
-                    rect: to_d2d_rect(Rect::from_xywh(lx - 2.0, cy - 2.0, 4.0, 4.0)),
-                    radiusX: 2.0,
-                    radiusY: 2.0,
-                },
-                &self.brushes.lens_core,
-            );
+            if let Some(notif) = state.selected_notification() {
+                // Bot face shifts left with the latest app's accent color + unread badge on right.
+                let face_cx = pill.left + 44.0;
+                self.draw_grok_bot_face(
+                    face_cx,
+                    cy,
+                    state.eye_scale_y,
+                    state.gaze_x.value,
+                    state.gaze_y.value,
+                    notif.app.accent_rgb,
+                    opacity,
+                    false,
+                );
 
-            if !state.notifications.is_empty() {
+                // Small brand-tinted unread count pill.
                 let badge = format!("{}", state.notifications.len());
-                self.brushes.accent_red.SetOpacity(opacity);
+                self.brushes
+                    .brand_dynamic
+                    .SetColor(&hex(notif.app.accent_rgb, 1.0));
+                self.brushes.brand_dynamic.SetOpacity(0.95 * opacity);
                 self.brushes.white.SetOpacity(opacity);
-                let br = Rect::from_xywh(pill.right - 28.0, cy - 9.0, 18.0, 18.0);
+                let br = Rect::from_xywh(pill.right - 34.0, cy - 9.5, 22.0, 19.0);
                 self.d2d_ctx.FillRoundedRectangle(
                     &D2D1_ROUNDED_RECT {
                         rect: to_d2d_rect(br),
-                        radiusX: 9.0,
-                        radiusY: 9.0,
+                        radiusX: 9.5,
+                        radiusY: 9.5,
                     },
-                    &self.brushes.accent_red,
+                    &self.brushes.brand_dynamic,
                 );
                 self.draw_text(&badge, &self.fmt_small_center, br, &self.brushes.white);
 
                 let (time, _) = local_time_strings();
-                self.brushes.muted.SetOpacity(opacity * 1.2);
+                self.brushes.muted.SetOpacity(opacity * 0.9);
                 self.draw_text(
                     &time,
                     &self.fmt_small_center,
-                    Rect::from_xywh(pill.left + 32.0, pill.top, pill.width() - 66.0, pill.height()),
+                    Rect::from_xywh(pill.left + 72.0, pill.top, pill.width() - 108.0, pill.height()),
                     &self.brushes.muted,
                 );
             } else {
-                let rx = pill.right - 18.0;
-                let dot = if state.system.charging {
-                    &self.brushes.accent_green
+                // Pure calm Grok Bot mascot centered in the sleek obsidian capsule.
+                let cx = (pill.left + pill.right) * 0.5;
+                let eye_tint = if state.system.charging {
+                    0x6EE7B7
                 } else {
-                    &self.brushes.muted
+                    0xF1F5F9
                 };
-                dot.SetOpacity(if state.system.charging {
-                    0.95 * opacity
-                } else {
-                    0.35 * opacity
-                });
-                self.d2d_ctx.FillRoundedRectangle(
-                    &D2D1_ROUNDED_RECT {
-                        rect: to_d2d_rect(Rect::from_xywh(rx - 3.0, cy - 3.0, 6.0, 6.0)),
-                        radiusX: 3.0,
-                        radiusY: 3.0,
-                    },
-                    dot,
+                self.draw_grok_bot_face(
+                    cx,
+                    cy,
+                    state.eye_scale_y,
+                    state.gaze_x.value,
+                    state.gaze_y.value,
+                    eye_tint,
+                    opacity,
+                    state.system.charging,
                 );
             }
         }
@@ -626,56 +719,74 @@ impl Renderer {
             let Some(notif) = state.selected_notification() else {
                 return;
             };
-            self.brushes.accent_blue.SetOpacity(opacity);
+            let icon_rect = Rect::from_xywh(pill.left + 14.0, pill.top + 15.0, 36.0, 36.0);
+            self.draw_app_badge(&notif.app, icon_rect, opacity);
+
             self.brushes.white.SetOpacity(opacity);
             self.brushes.muted.SetOpacity(opacity);
 
-            let icon_rect = Rect::from_xywh(pill.left + 14.0, pill.top + 15.0, 32.0, 32.0);
-            self.d2d_ctx.FillRoundedRectangle(
-                &D2D1_ROUNDED_RECT {
-                    rect: to_d2d_rect(icon_rect),
-                    radiusX: 10.0,
-                    radiusY: 10.0,
-                },
-                &self.brushes.accent_blue,
-            );
-            self.draw_bell_icon(
-                (icon_rect.left + icon_rect.right) * 0.5,
-                (icon_rect.top + icon_rect.bottom) * 0.5,
-                &self.brushes.white,
-            );
-
             let text_left = icon_rect.right + 12.0;
-            let right_reserve = if state.notifications.len() > 1 { 42.0 } else { 20.0 };
+            let right_reserve = if state.notifications.len() > 1 { 42.0 } else { 18.0 };
             let text_w = (pill.right - right_reserve - text_left).max(40.0);
+
+            // Title row with optional category tag chip (e.g. 通话 / 图片 / 待处理).
+            let mut title_w = text_w;
+            if let Some(tag) = &notif.tag {
+                let chip_w = (tag.chars().count() as f32 * 11.5 + 14.0).clamp(36.0, 58.0);
+                let chip_rect = Rect::from_xywh(
+                    text_left + text_w - chip_w,
+                    pill.top + 13.0,
+                    chip_w,
+                    18.0,
+                );
+                self.brushes
+                    .brand_dynamic
+                    .SetColor(&hex(notif.app.accent_rgb, 1.0));
+                self.brushes.brand_dynamic.SetOpacity(0.24 * opacity);
+                self.d2d_ctx.FillRoundedRectangle(
+                    &D2D1_ROUNDED_RECT {
+                        rect: to_d2d_rect(chip_rect),
+                        radiusX: 6.0,
+                        radiusY: 6.0,
+                    },
+                    &self.brushes.brand_dynamic,
+                );
+                self.brushes.brand_dynamic.SetOpacity(0.95 * opacity);
+                self.draw_text(tag, &self.fmt_small_center, chip_rect, &self.brushes.brand_dynamic);
+                title_w = (text_w - chip_w - 6.0).max(40.0);
+            }
+
             self.draw_text(
-                &truncate_chars(&notif.title, 18),
+                &truncate_chars(&notif.title, 16),
                 &self.fmt_title,
-                Rect::from_xywh(text_left, pill.top + 12.0, text_w, 20.0),
+                Rect::from_xywh(text_left, pill.top + 12.0, title_w, 20.0),
                 &self.brushes.white,
             );
             let sub = if notif.body.is_empty() {
-                format!("{} · {}", notif.app_name, notif.time_label)
+                format!("{} · {}", notif.app.display_name, notif.time_label)
             } else {
                 notif.body.clone()
             };
             self.draw_text(
                 &truncate_chars(&sub, 24),
                 &self.fmt_subtitle,
-                Rect::from_xywh(text_left, pill.top + 32.0, text_w, 18.0),
+                Rect::from_xywh(text_left, pill.top + 34.0, text_w, 18.0),
                 &self.brushes.muted,
             );
 
             if state.notifications.len() > 1 {
-                let badge = Rect::from_xywh(pill.right - 34.0, pill.top + 22.0, 20.0, 18.0);
-                self.brushes.accent_red.SetOpacity(0.92 * opacity);
+                let badge = Rect::from_xywh(pill.right - 34.0, pill.top + 24.0, 20.0, 18.0);
+                self.brushes
+                    .brand_dynamic
+                    .SetColor(&hex(notif.app.accent_rgb, 1.0));
+                self.brushes.brand_dynamic.SetOpacity(0.92 * opacity);
                 self.d2d_ctx.FillRoundedRectangle(
                     &D2D1_ROUNDED_RECT {
                         rect: to_d2d_rect(badge),
                         radiusX: 9.0,
                         radiusY: 9.0,
                     },
-                    &self.brushes.accent_red,
+                    &self.brushes.brand_dynamic,
                 );
                 self.draw_text(
                     &format!("{}", state.notifications.len()),
@@ -795,21 +906,36 @@ impl Renderer {
             };
             self.brushes.white.SetOpacity(opacity);
             self.brushes.muted.SetOpacity(opacity);
-            self.brushes.accent_blue.SetOpacity(opacity);
             self.brushes.surface.SetOpacity(opacity);
+            self.brushes
+                .brand_dynamic
+                .SetColor(&hex(notif.app.accent_rgb, 1.0));
+            self.brushes.brand_dynamic.SetOpacity(opacity);
 
             let total = state.notifications.len();
-            let header = format!("{} · {}", notif.app_name, notif.time_label);
-            let header_w = if total > 1 {
-                pill.width() - 170.0
-            } else {
-                pill.width() - 104.0
+            let header = match &notif.tag {
+                Some(tag) => format!("{} · {} · {}", notif.app.display_name, tag, notif.time_label),
+                None => format!("{} · {}", notif.app.display_name, notif.time_label),
             };
+            let header_w = if total > 1 {
+                pill.width() - 178.0
+            } else {
+                pill.width() - 110.0
+            };
+            // Subtle app accent dot + app header.
+            self.d2d_ctx.FillRoundedRectangle(
+                &D2D1_ROUNDED_RECT {
+                    rect: to_d2d_rect(Rect::from_xywh(pill.left + 20.0, pill.top + 21.5, 6.0, 6.0)),
+                    radiusX: 3.0,
+                    radiusY: 3.0,
+                },
+                &self.brushes.brand_dynamic,
+            );
             self.draw_text(
-                &truncate_chars(&header, 20),
+                &truncate_chars(&header, 22),
                 &self.fmt_small,
-                Rect::from_xywh(pill.left + 20.0, pill.top + 14.0, header_w, 22.0),
-                &self.brushes.accent_blue,
+                Rect::from_xywh(pill.left + 31.0, pill.top + 13.0, header_w, 22.0),
+                &self.brushes.brand_dynamic,
             );
 
             if total > 1 {
@@ -839,16 +965,22 @@ impl Renderer {
             );
             self.draw_text("关闭", &self.fmt_small_center, btns.dismiss, &self.brushes.white);
 
+            // Brand squircle badge on the left of the message body.
+            let badge_rect = Rect::from_xywh(pill.left + 20.0, pill.top + 44.0, 42.0, 42.0);
+            self.draw_app_badge(&notif.app, badge_rect, opacity);
+
+            let text_left = badge_rect.right + 12.0;
+            let text_w = (pill.right - 20.0 - text_left).max(80.0);
             self.draw_text(
-                &truncate_chars(&notif.title, 22),
+                &truncate_chars(&notif.title, 20),
                 &self.fmt_title,
-                Rect::from_xywh(pill.left + 20.0, pill.top + 43.0, pill.width() - 40.0, 24.0),
+                Rect::from_xywh(text_left, pill.top + 42.0, text_w, 22.0),
                 &self.brushes.white,
             );
             self.draw_text(
-                &truncate_chars(&notif.body, 34),
-                &self.fmt_subtitle,
-                Rect::from_xywh(pill.left + 20.0, pill.top + 68.0, pill.width() - 40.0, 24.0),
+                &truncate_chars(&notif.body, 56),
+                &self.fmt_body_wrap,
+                Rect::from_xywh(text_left, pill.top + 66.0, text_w, 34.0),
                 &self.brushes.muted,
             );
 
@@ -1140,6 +1272,252 @@ impl Renderer {
         unsafe {
             self.d2d_ctx.DrawLine(p1, p2, brush, 1.8, None);
             self.d2d_ctx.DrawLine(p2, p3, brush, 1.8, None);
+        }
+    }
+
+    unsafe fn draw_app_badge(&self, app: &AppProfile, rect: Rect, opacity: f32) {
+        unsafe {
+            let cx = (rect.left + rect.right) * 0.5;
+            let cy = (rect.top + rect.bottom) * 0.5;
+            let s = rect.width().min(rect.height());
+            let r = s * 0.28;
+            let bg_rgb = match app.kind {
+                AppKind::Orca => 0x0F172A,
+                _ => app.accent_rgb,
+            };
+            self.brushes.brand_dynamic.SetColor(&hex(bg_rgb, 1.0));
+            self.brushes.brand_dynamic.SetOpacity(opacity);
+            self.brushes.white.SetOpacity(opacity);
+            self.brushes.dark_ink.SetOpacity(opacity);
+
+            self.d2d_ctx.FillRoundedRectangle(
+                &D2D1_ROUNDED_RECT {
+                    rect: to_d2d_rect(rect),
+                    radiusX: r,
+                    radiusY: r,
+                },
+                &self.brushes.brand_dynamic,
+            );
+
+            match app.kind {
+                AppKind::WeChat => {
+                    // Dual cute chat bubbles representing WeChat.
+                    self.d2d_ctx.FillRoundedRectangle(
+                        &D2D1_ROUNDED_RECT {
+                            rect: to_d2d_rect(Rect::from_xywh(
+                                cx - s * 0.30,
+                                cy - s * 0.22,
+                                s * 0.40,
+                                s * 0.31,
+                            )),
+                            radiusX: s * 0.14,
+                            radiusY: s * 0.14,
+                        },
+                        &self.brushes.white,
+                    );
+                    self.d2d_ctx.FillRoundedRectangle(
+                        &D2D1_ROUNDED_RECT {
+                            rect: to_d2d_rect(Rect::from_xywh(
+                                cx - s * 0.04,
+                                cy - s * 0.02,
+                                s * 0.34,
+                                s * 0.25,
+                            )),
+                            radiusX: s * 0.11,
+                            radiusY: s * 0.11,
+                        },
+                        &self.brushes.white,
+                    );
+                    self.brushes.brand_dynamic.SetColor(&hex(0x07C160, 1.0));
+                    for dx in [-s * 0.16, -s * 0.04] {
+                        self.d2d_ctx.FillRoundedRectangle(
+                            &D2D1_ROUNDED_RECT {
+                                rect: to_d2d_rect(Rect::from_xywh(
+                                    cx + dx - 1.3,
+                                    cy - s * 0.09,
+                                    2.6,
+                                    2.6,
+                                )),
+                                radiusX: 1.3,
+                                radiusY: 1.3,
+                            },
+                            &self.brushes.brand_dynamic,
+                        );
+                    }
+                }
+                AppKind::QQ => {
+                    // Crisp stylized QQ penguin silhouette.
+                    self.d2d_ctx.FillRoundedRectangle(
+                        &D2D1_ROUNDED_RECT {
+                            rect: to_d2d_rect(Rect::from_xywh(
+                                cx - s * 0.20,
+                                cy - s * 0.28,
+                                s * 0.40,
+                                s * 0.50,
+                            )),
+                            radiusX: s * 0.20,
+                            radiusY: s * 0.20,
+                        },
+                        &self.brushes.white,
+                    );
+                    self.d2d_ctx.FillRoundedRectangle(
+                        &D2D1_ROUNDED_RECT {
+                            rect: to_d2d_rect(Rect::from_xywh(
+                                cx - s * 0.14,
+                                cy - s * 0.10,
+                                s * 0.28,
+                                s * 0.26,
+                            )),
+                            radiusX: s * 0.13,
+                            radiusY: s * 0.13,
+                        },
+                        &self.brushes.dark_ink,
+                    );
+                    // Signature red scarf accent.
+                    self.brushes.accent_red.SetOpacity(opacity);
+                    self.d2d_ctx.FillRoundedRectangle(
+                        &D2D1_ROUNDED_RECT {
+                            rect: to_d2d_rect(Rect::from_xywh(
+                                cx - s * 0.21,
+                                cy - s * 0.06,
+                                s * 0.42,
+                                s * 0.09,
+                            )),
+                            radiusX: 2.0,
+                            radiusY: 2.0,
+                        },
+                        &self.brushes.accent_red,
+                    );
+                }
+                AppKind::Orca => {
+                    // Deep slate squircle with luminous cyan Orca wave ring & fin arc.
+                    self.brushes.brand_dynamic.SetColor(&hex(0x22D3EE, 1.0));
+                    self.brushes.brand_dynamic.SetOpacity(0.85 * opacity);
+                    self.d2d_ctx.DrawRoundedRectangle(
+                        &D2D1_ROUNDED_RECT {
+                            rect: to_d2d_rect(Rect {
+                                left: rect.left + 0.75,
+                                top: rect.top + 0.75,
+                                right: rect.right - 0.75,
+                                bottom: rect.bottom - 0.75,
+                            }),
+                            radiusX: r - 0.75,
+                            radiusY: r - 0.75,
+                        },
+                        &self.brushes.brand_dynamic,
+                        1.1,
+                        None,
+                    );
+                    self.d2d_ctx.FillRoundedRectangle(
+                        &D2D1_ROUNDED_RECT {
+                            rect: to_d2d_rect(Rect::from_xywh(
+                                cx - s * 0.22,
+                                cy - s * 0.18,
+                                s * 0.44,
+                                s * 0.28,
+                            )),
+                            radiusX: s * 0.14,
+                            radiusY: s * 0.14,
+                        },
+                        &self.brushes.brand_dynamic,
+                    );
+                    self.d2d_ctx.FillRoundedRectangle(
+                        &D2D1_ROUNDED_RECT {
+                            rect: to_d2d_rect(Rect::from_xywh(
+                                cx - s * 0.02,
+                                cy - s * 0.02,
+                                s * 0.18,
+                                s * 0.12,
+                            )),
+                            radiusX: s * 0.06,
+                            radiusY: s * 0.06,
+                        },
+                        &self.brushes.white,
+                    );
+                }
+                AppKind::Telegram => {
+                    let Ok(path) = self.d2d_factory.CreatePathGeometry() else {
+                        return;
+                    };
+                    if let Ok(sink) = path.Open() {
+                        sink.BeginFigure(
+                            Vector2 { x: cx - s * 0.26, y: cy },
+                            windows::Win32::Graphics::Direct2D::Common::D2D1_FIGURE_BEGIN_FILLED,
+                        );
+                        sink.AddLine(Vector2 { x: cx + s * 0.26, y: cy - s * 0.20 });
+                        sink.AddLine(Vector2 { x: cx + s * 0.10, y: cy + s * 0.24 });
+                        sink.AddLine(Vector2 { x: cx - s * 0.04, y: cy + s * 0.06 });
+                        sink.EndFigure(
+                            windows::Win32::Graphics::Direct2D::Common::D2D1_FIGURE_END_CLOSED,
+                        );
+                        if sink.Close().is_ok() {
+                            self.d2d_ctx.FillGeometry(&path, &self.brushes.white, None);
+                        }
+                    }
+                }
+                AppKind::Discord => {
+                    self.d2d_ctx.FillRoundedRectangle(
+                        &D2D1_ROUNDED_RECT {
+                            rect: to_d2d_rect(Rect::from_xywh(
+                                cx - s * 0.28,
+                                cy - s * 0.18,
+                                s * 0.56,
+                                s * 0.36,
+                            )),
+                            radiusX: s * 0.14,
+                            radiusY: s * 0.14,
+                        },
+                        &self.brushes.white,
+                    );
+                    self.brushes.brand_dynamic.SetColor(&hex(0x5865F2, 1.0));
+                    for dx in [-s * 0.11, s * 0.11] {
+                        self.d2d_ctx.FillRoundedRectangle(
+                            &D2D1_ROUNDED_RECT {
+                                rect: to_d2d_rect(Rect::from_xywh(
+                                    cx + dx - 2.2,
+                                    cy - 2.2,
+                                    4.4,
+                                    4.4,
+                                )),
+                                radiusX: 2.2,
+                                radiusY: 2.2,
+                            },
+                            &self.brushes.brand_dynamic,
+                        );
+                    }
+                }
+                AppKind::Codex => {
+                    // Clean AI sparkle diamond.
+                    let Ok(path) = self.d2d_factory.CreatePathGeometry() else {
+                        return;
+                    };
+                    if let Ok(sink) = path.Open() {
+                        sink.BeginFigure(
+                            Vector2 { x: cx, y: cy - s * 0.26 },
+                            windows::Win32::Graphics::Direct2D::Common::D2D1_FIGURE_BEGIN_FILLED,
+                        );
+                        sink.AddLine(Vector2 { x: cx + s * 0.08, y: cy - s * 0.08 });
+                        sink.AddLine(Vector2 { x: cx + s * 0.26, y: cy });
+                        sink.AddLine(Vector2 { x: cx + s * 0.08, y: cy + s * 0.08 });
+                        sink.AddLine(Vector2 { x: cx, y: cy + s * 0.26 });
+                        sink.AddLine(Vector2 { x: cx - s * 0.08, y: cy + s * 0.08 });
+                        sink.AddLine(Vector2 { x: cx - s * 0.26, y: cy });
+                        sink.AddLine(Vector2 { x: cx - s * 0.08, y: cy - s * 0.08 });
+                        sink.EndFigure(
+                            windows::Win32::Graphics::Direct2D::Common::D2D1_FIGURE_END_CLOSED,
+                        );
+                        if sink.Close().is_ok() {
+                            self.d2d_ctx.FillGeometry(&path, &self.brushes.white, None);
+                        }
+                    }
+                }
+                AppKind::System => {
+                    self.draw_bell_icon(cx, cy, &self.brushes.white);
+                }
+                _ => {
+                    self.draw_text(&app.monogram, &self.fmt_small_center, rect, &self.brushes.white);
+                }
+            }
         }
     }
 
