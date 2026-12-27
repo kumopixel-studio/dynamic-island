@@ -2,6 +2,12 @@
 <assembly manifestVersion="1.0" xmlns="urn:schemas-microsoft-com:asm.v1">
   <assemblyIdentity version="0.1.0.0" name="DynamicIsland.app" />
 
+  <!--
+    To enable real Windows Toast notification listening via UserNotificationListener,
+    build with `cargo build --release --features sparse-package`, which embeds
+    packaging/app.msix.manifest (placing <msix> directly under <assembly>).
+  -->
+
   <compatibility xmlns="urn:schemas-microsoft-com:compatibility.v1">
     <application>
       <!-- Windows 10 and Windows 11 -->
@@ -14,16 +20,6 @@
       <dpiAware xmlns="http://schemas.microsoft.com/SMI/2005/WindowsSettings">true/pm</dpiAware>
       <dpiAwareness xmlns="http://schemas.microsoft.com/SMI/2016/WindowsSettings">PerMonitorV2</dpiAwareness>
       <longPathAware xmlns="http://schemas.microsoft.com/SMI/2016/WindowsSettings">true</longPathAware>
-      <!--
-        To enable real Windows Toast notification listening via UserNotificationListener,
-        uncomment the <msix> element below after matching the publisher & package name
-        to your signed packaging/AppxManifest.xml sparse package.
-
-      <msix xmlns="urn:schemas-microsoft-com:msix.v1"
-            publisher="CN=KumoPixel Studio Dev"
-            packageName="KumoPixelStudio.DynamicIsland"
-            applicationId="App" />
-      -->
     </windowsSettings>
   </application>
 </assembly>
