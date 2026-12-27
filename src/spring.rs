@@ -106,10 +106,10 @@ pub enum HitAction {
     SwitchTab,
 }
 
-/// Logical canvas dimensions in DIPs (generous padding so GPU blur shadow never clips).
+/// Logical canvas dimensions in DIPs (generous padding so GPU blur shadow & ripples never clip).
 pub const CANVAS_W: f32 = 468.0;
-pub const CANVAS_H: f32 = 180.0;
-pub const TOP_MARGIN: f32 = 14.0;
+pub const CANVAS_H: f32 = 186.0;
+pub const TOP_MARGIN: f32 = 16.0;
 
 /// Button layout rects inside an expanded pill rect.
 #[derive(Debug, Clone, Copy)]

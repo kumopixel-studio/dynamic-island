@@ -52,7 +52,9 @@ use windows::core::{HSTRING, Interface, Result, w};
 
 use crate::apps::{AppKind, AppProfile, NotificationPriority};
 use crate::spring::{CANVAS_H, CANVAS_W, Rect, expanded_buttons};
-use crate::state::{IslandState, IslandView, NotificationAccessStatus, RgbaImage, truncate_chars};
+use crate::state::{
+    BotMood, IslandState, IslandView, NotificationAccessStatus, RgbaImage, truncate_chars,
+};
 use crate::system::local_time_strings;
 
 const SWAP_CHAIN_FLAGS: DXGI_SWAP_CHAIN_FLAG = DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT;
@@ -397,6 +399,36 @@ impl Renderer {
             self.d2d_ctx.Clear(Some(&rgba(0.0, 0.0, 0.0, 0.0)));
 
             if opacity > 0.01 {
+                // Expanding sonar ripple ring for high-priority notifications (calls / approvals / errors).
+                if state.ripple_phase > 0.0 && state.ripple_phase < 1.0
+                    && let Some(notif) = state.selected_notification()
+                {
+                    let p = state.ripple_phase;
+                    let ease = 1.0 - (1.0 - p) * (1.0 - p);
+                    let spread = 2.0 + ease * 14.0;
+                    let alpha = (1.0 - p) * 0.42 * opacity;
+                    let ripple_rect = Rect::from_xywh(
+                        pill.left - spread,
+                        pill.top - spread * 0.85,
+                        pill.width() + spread * 2.0,
+                        pill.height() + spread * 1.7,
+                    );
+                    self.brushes
+                        .brand_dynamic
+                        .SetColor(&hex(notif.app.accent_rgb, 1.0));
+                    self.brushes.brand_dynamic.SetOpacity(alpha);
+                    self.d2d_ctx.DrawRoundedRectangle(
+                        &D2D1_ROUNDED_RECT {
+                            rect: to_d2d_rect(ripple_rect),
+                            radiusX: radius + spread,
+                            radiusY: radius + spread * 0.85,
+                        },
+                        &self.brushes.brand_dynamic,
+                        1.8 * (1.0 - p * 0.5),
+                        None,
+                    );
+                }
+
                 // Real GPU Gaussian blur shadow (smooth falloff, zero stepped ghost rings).
                 if let Some(cmd_list) = &shadow_cmd {
                     self.draw_shadow_from_list(cmd_list, opacity);
@@ -561,7 +593,7 @@ impl Renderer {
         }
     }
 
-    /// Draws the minimalist expressive Grok Bot face inside the compact idle pill.
+    /// Draws the minimalist expressive round Grok Bot face inside the orb/compact pill.
     unsafe fn draw_grok_bot_face(
         &self,
         cx: f32,
@@ -572,34 +604,35 @@ impl Renderer {
         tint_rgb: u32,
         opacity: f32,
         happy: bool,
+        typing_energy: f32,
+        typing_phase: f32,
     ) {
         unsafe {
-            let eye_w: f32 = 7.6;
-            let eye_h = (11.2 * eye_scale_y).max(1.9);
+            let eye_w: f32 = 6.2;
+            let eye_h = (9.0 * eye_scale_y).max(1.8);
             let eye_r = (eye_w * 0.5).min(eye_h * 0.5);
-            let spacing = 11.5;
+            let spacing = 7.4;
 
             self.brushes.brand_dynamic.SetColor(&hex(tint_rgb, 1.0));
-            self.brushes.eye_glow.SetColor(&hex(tint_rgb, 0.22));
+            self.brushes.eye_glow.SetColor(&hex(tint_rgb, 0.28 + 0.14 * typing_energy));
             self.brushes.brand_dynamic.SetOpacity(opacity);
             self.brushes.eye_glow.SetOpacity(opacity);
 
             for dir in [-1.0f32, 1.0f32] {
-                let ex = cx + dir * spacing + gaze_x;
-                let ey = cy + gaze_y + if happy { -0.5 } else { 0.0 };
+                let ex = cx + dir * spacing + gaze_x.clamp(-4.6, 4.6);
+                let ey = cy + gaze_y.clamp(-3.3, 3.3) + if happy { -0.8 } else { -0.6 * typing_energy };
 
-                // Soft outer eye halo gives the bot face its warm luminous feel.
                 let halo = Rect::from_xywh(
-                    ex - eye_w * 0.5 - 2.2,
-                    ey - eye_h * 0.5 - 2.2,
-                    eye_w + 4.4,
-                    eye_h + 4.4,
+                    ex - eye_w * 0.5 - 2.4,
+                    ey - eye_h * 0.5 - 2.4,
+                    eye_w + 4.8,
+                    eye_h + 4.8,
                 );
                 self.d2d_ctx.FillRoundedRectangle(
                     &D2D1_ROUNDED_RECT {
                         rect: to_d2d_rect(halo),
-                        radiusX: eye_r + 2.2,
-                        radiusY: eye_r + 2.2,
+                        radiusX: eye_r + 2.4,
+                        radiusY: eye_r + 2.4,
                     },
                     &self.brushes.eye_glow,
                 );
@@ -614,69 +647,87 @@ impl Renderer {
                     &self.brushes.brand_dynamic,
                 );
             }
+
+            // Cute animated 3-dot rhythm shimmer under the eyes while the user is typing!
+            if typing_energy > 0.08 {
+                self.brushes.brand_dynamic.SetOpacity(typing_energy * 0.9 * opacity);
+                for i in 0..3 {
+                    let wave = (typing_phase + i as f32 * 1.05).sin() * 0.5 + 0.5;
+                    let dx = (i as f32 - 1.0) * 5.2;
+                    let dy = 11.8 - wave * 1.9;
+                    let dr = 1.25 + wave * 0.45;
+                    let dot = Rect::from_xywh(cx + dx - dr, cy + dy - dr, dr * 2.0, dr * 2.0);
+                    self.d2d_ctx.FillRoundedRectangle(
+                        &D2D1_ROUNDED_RECT {
+                            rect: to_d2d_rect(dot),
+                            radiusX: dr,
+                            radiusY: dr,
+                        },
+                        &self.brushes.brand_dynamic,
+                    );
+                }
+            }
         }
     }
 
     unsafe fn draw_idle_compact(&self, state: &IslandState, pill: Rect, opacity: f32) {
         unsafe {
             let cy = (pill.top + pill.bottom) * 0.5;
+            let combined_eye_y = state.eye_scale_y * state.eye_widen.value;
             if let Some(notif) = state.selected_notification() {
-                // Bot face shifts left with the latest app's accent color + unread badge on right.
-                let face_cx = pill.left + 44.0;
+                // Round bot face on left + brand-tinted unread count badge on right.
+                let face_cx = pill.left + 26.0;
                 self.draw_grok_bot_face(
                     face_cx,
                     cy,
-                    state.eye_scale_y,
+                    combined_eye_y,
                     state.gaze_x.value,
                     state.gaze_y.value,
                     notif.app.accent_rgb,
                     opacity,
                     false,
+                    state.typing_energy,
+                    state.typing_phase,
                 );
 
-                // Small brand-tinted unread count pill.
                 let badge = format!("{}", state.notifications.len());
                 self.brushes
                     .brand_dynamic
                     .SetColor(&hex(notif.app.accent_rgb, 1.0));
                 self.brushes.brand_dynamic.SetOpacity(0.95 * opacity);
                 self.brushes.white.SetOpacity(opacity);
-                let br = Rect::from_xywh(pill.right - 34.0, cy - 9.5, 22.0, 19.0);
+                let br = Rect::from_xywh(pill.right - 30.0, cy - 10.5, 22.0, 21.0);
                 self.d2d_ctx.FillRoundedRectangle(
                     &D2D1_ROUNDED_RECT {
                         rect: to_d2d_rect(br),
-                        radiusX: 9.5,
-                        radiusY: 9.5,
+                        radiusX: 10.5,
+                        radiusY: 10.5,
                     },
                     &self.brushes.brand_dynamic,
                 );
                 self.draw_text(&badge, &self.fmt_small_center, br, &self.brushes.white);
-
-                let (time, _) = local_time_strings();
-                self.brushes.muted.SetOpacity(opacity * 0.9);
-                self.draw_text(
-                    &time,
-                    &self.fmt_small_center,
-                    Rect::from_xywh(pill.left + 72.0, pill.top, pill.width() - 108.0, pill.height()),
-                    &self.brushes.muted,
-                );
             } else {
-                // Pure calm Grok Bot mascot centered in the sleek obsidian capsule.
+                // Pure floating round Grok Bot orb!
                 let cx = (pill.left + pill.right) * 0.5;
-                let eye_tint = if state.system.charging {
-                    0x6EE7B7
-                } else {
-                    0xF1F5F9
+                let breath = 0.5 + 0.5 * state.float_phase.sin();
+                let eye_tint = match state.mood {
+                    BotMood::Typing => 0x67E8F9,
+                    BotMood::Curious => 0xE0F2FE,
+                    BotMood::Sleepy => 0x94A3B8,
+                    BotMood::Calm if state.system.charging => 0x6EE7B7,
+                    BotMood::Calm => 0xF1F5F9,
                 };
                 self.draw_grok_bot_face(
                     cx,
                     cy,
-                    state.eye_scale_y,
+                    combined_eye_y,
                     state.gaze_x.value,
                     state.gaze_y.value,
                     eye_tint,
-                    opacity,
+                    opacity * (0.90 + 0.10 * breath),
                     state.system.charging,
+                    state.typing_energy,
+                    state.typing_phase,
                 );
             }
         }

@@ -1,13 +1,30 @@
-# Dynamic Island（Windows 原生灵动岛）
+<p align="center">
+  <img src="./assets/icon-master.png" width="96" alt="Dynamic Island Icon" />
+</p>
 
-基于 **Rust** 与 **[microsoft/windows-rs](https://github.com/microsoft/windows-rs)** 打造的极轻量 Windows 10/11 原生灵动岛。无 WebView、无运行时依赖、单文件分发。
+<h1 align="center">Dynamic Island（Windows 原生灵动岛）</h1>
+
+<p align="center">
+  基于 <b>Rust</b> 与 <b><a href="https://github.com/microsoft/windows-rs">microsoft/windows-rs</a></b> 打造的极轻量 Windows 10/11 原生灵动岛。<br/>
+  圆形 Grok Bot 伴侣 · 视线跟随鼠标 · 打字互动动效 · 无 WebView · 单文件分发。
+</p>
+
+<p align="center">
+  <img src="./assets/banner.jpg" alt="Dynamic Island Hero Banner" />
+</p>
 
 [English](./README.md)
 
+## 预览
+
+![形态演变展示](./assets/showcase-states.jpg)
+
 ## 特性
 
-- **硬件加速原生渲染**：Win32 无边框置顶合成窗口（`WS_EX_NOREDIRECTIONBITMAP`）+ **Direct3D 11 + DirectComposition + Direct2D + DirectWrite**。
-- **弹簧物理动画**：在空闲、媒体播放、通知横幅、展开面板之间丝滑变形；动画静止后自动销毁高频定时器，空闲几乎 0% CPU。
+- **硬件加速原生渲染**：Win32 无边框置顶合成窗口（`WS_EX_NOREDIRECTIONBITMAP`）+ **Direct3D 11 + DirectComposition + Direct2D + DirectWrite**，搭配 GPU 高斯模糊阴影（`CLSID_D2D1Shadow`）与灰度文字抗锯齿，无虚影重影。
+- **圆形 Grok Bot 伴侣形态**：空闲时不展开为一个圆润发光的小球（`44×44`），支持自然眨眼（含双眨眼）、轻盈呼吸漂浮、目光随鼠标移动、状态变色（充电微绿 / 未读跟随应用品牌色）。
+- **丝滑弹簧与多样动效**：基于 `DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT` 按显示器真实刷新率 VSync 同步出帧，圆球 ⇄ 胶囊 ⇄ 展开卡片液态形变、悬停回弹轻跳、高优先级通知扩散涟漪光环。
+- **主流应用通知适配**：内置 **微信、QQ、Orca、飞书、钉钉、Telegram、Discord、Slack、Teams、Codex、VS Code、浏览器、邮件、Steam** 等品牌矢量图标与智能消息解析（如 `[3条]` 剥离、`[图片]/[语音]/[文件]` 标签、通话 / `Needs you` 高优先级提醒）。
 - **胶囊外鼠标穿透**：通过动态 `WM_NCHITTEST` 精确判断圆角胶囊范围，胶囊外的所有点击直接穿透到下方窗口。
 - **媒体控制（SMTC）**：实时读取系统媒体会话的歌名、歌手、封面缩略图（WIC 解码）、播放进度条，支持动画频谱和上一首 / 播放暂停 / 下一首控制。
 - **系统通知监听**：支持通过 `UserNotificationListener` 读取和清除 Windows Toast 通知（仓库内已提供 [`packaging/`](./packaging/) 稀疏包模板）。
@@ -33,18 +50,25 @@ src/
 └── system.rs          # 全屏检测、电池、音量与本地时间读取
 ```
 
+## 下载与安装
+
+前往 [**GitHub Releases**](https://github.com/kumopixel-studio/dynamic-island/releases) 下载对应安装包：
+
+- **`DynamicIsland-v0.1.0-x64-Setup.zip`**（推荐）：解压后右键以 PowerShell 运行 `install.ps1`，自动安装到 `%LOCALAPPDATA%\Programs\DynamicIsland`、导入签名证书并注册 Sparse Package 以接管全部 Windows 通知，同时创建桌面与开始菜单快捷方式；卸载运行 `uninstall.ps1` 即可。
+- **`DynamicIsland-v0.1.0-x64-portable.zip`**：绿色免安装单文件版本，双击即用（支持圆形 Grok Bot 动画、媒体控制、时间/电量/音量、全屏自动隐藏；不含系统通知接管）。
+
+> 说明：正式发布的用户版本已完全移除所有测试通知菜单与演示数据。
+
 ## 构建与运行
 
 需要 Windows 10/11 与 Rust（MSVC 工具链）。
 
 ```powershell
 cargo test
-cargo run --release
+cargo build --release
 ```
 
-编译产物为单个精简 `.exe`（约 258 KB），位于 `target\release\dynamic-island.exe`。
-
-> **提示**：右键系统托盘图标 → **发送测试通知**，无需配置稀疏包即可立即预览通知横幅与展开动画。
+编译产物为单个精简 `.exe`（约 300 KB），位于 `target\release\dynamic-island.exe`。
 
 ## 开启全部 Windows 系统通知接管（Sparse Package 稀疏包）
 

@@ -1,13 +1,30 @@
-# Dynamic Island
+<p align="center">
+  <img src="./assets/icon-master.png" width="96" alt="Dynamic Island Icon" />
+</p>
 
-An ultra-lightweight native **Dynamic Island** for Windows 10/11 built with **Rust** and **[microsoft/windows-rs](https://github.com/microsoft/windows-rs)** — zero WebView, zero runtime dependencies, single executable.
+<h1 align="center">Dynamic Island</h1>
+
+<p align="center">
+  An ultra-lightweight native <b>Dynamic Island</b> for Windows 10/11 built with <b>Rust</b> and <b><a href="https://github.com/microsoft/windows-rs">microsoft/windows-rs</a></b>.<br/>
+  Round Grok Bot orb · Cursor gaze tracking · Typing reactions · Zero WebView · Single executable.
+</p>
+
+<p align="center">
+  <img src="./assets/banner.jpg" alt="Dynamic Island Hero Banner" />
+</p>
 
 [简体中文](./README.zh-CN.md)
 
+## Preview
+
+![Morphing States](./assets/showcase-states.jpg)
+
 ## Features
 
-- **Hardware-accelerated native rendering**: Win32 frameless topmost composition window (`WS_EX_NOREDIRECTIONBITMAP`) + **Direct3D 11 + DirectComposition + Direct2D + DirectWrite**.
-- **Spring physics animations**: Smooth 60/120fps morphing between compact, media, notification banner, and expanded states. Sleeps at ~0% CPU when settled.
+- **Hardware-accelerated native rendering**: Win32 frameless topmost composition window (`WS_EX_NOREDIRECTIONBITMAP`) + **Direct3D 11 + DirectComposition + Direct2D + DirectWrite** with GPU Gaussian blur shadow (`CLSID_D2D1Shadow`) and grayscale text AA.
+- **Round Grok Bot orb mascot**: Floats as a glossy circular orb (`44×44`) when idle with natural blinking (including occasional double-blinks), gentle breathing/floating, subtle gaze drift, cursor tracking, and state-aware eye color tinting.
+- **Spring physics animations**: VSync-paced (`DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT`) liquid morphing from round orb → pill → expanded card, hover hop bounce, expanding sonar ripple rings on high-priority alerts, and rounded-rect layer clipping.
+- **Mainstream app adapters**: Custom crisp Direct2D vector badges and smart message parsing for **WeChat**, **QQ**, **Orca**, **Feishu**, **DingTalk**, **Telegram**, **Discord**, **Slack**, **Teams**, **Codex**, **VS Code**, browsers, mail, Steam, and more.
 - **Click-through outside the pill**: Dynamic `WM_NCHITTEST` hit-testing lets clicks outside the rounded pill pass straight through to apps underneath.
 - **Media playback (SMTC)**: Live track title, artist, album art thumbnail (decoded via WIC), animated equalizer bars, playback progress bar, and Previous / Play-Pause / Next controls.
 - **System notification listener**: Supports Windows Toast notifications via `UserNotificationListener` when given a Package Identity (Sparse Package template included in [`packaging/`](./packaging/)).
@@ -33,18 +50,25 @@ src/
 └── system.rs          # Fullscreen, battery, volume, and local clock probes
 ```
 
+## Download & Install
+
+Grab the latest release from [**GitHub Releases**](https://github.com/kumopixel-studio/dynamic-island/releases):
+
+- **`DynamicIsland-v0.1.0-x64-Setup.zip`** *(Recommended)*: Full installer with one-click `install.ps1` (installs to `%LOCALAPPDATA%\Programs\DynamicIsland`, registers the Sparse Package for all Windows notifications, and creates Desktop/Start Menu shortcuts). Includes `uninstall.ps1`.
+- **`DynamicIsland-v0.1.0-x64-portable.zip`**: Zero-install portable single executable for SMTC media controls, Grok Bot orb, system status, and fullscreen auto-hide.
+
+> Note: Production release builds contain **no** demo/test menu items.
+
 ## Build & Run
 
 Requires Windows 10/11 and Rust (MSVC toolchain).
 
 ```powershell
 cargo test
-cargo run --release
+cargo build --release
 ```
 
-The release binary is compiled as a single stripped executable (~258 KB) in `target\release\dynamic-island.exe`.
-
-> **Tip:** Right-click the tray icon and choose **发送测试通知** (Show Test Notification) to immediately preview the Dynamic Island notification banner and expanded view.
+The release binary is compiled as a single stripped executable (~300 KB) in `target\release\dynamic-island.exe`.
 
 ## Enabling Full Windows Toast Notification Takeover (Sparse Package)
 

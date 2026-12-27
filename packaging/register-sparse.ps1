@@ -48,34 +48,26 @@ if (Test-Path $staging) { Remove-Item $staging -Recurse -Force }
 New-Item -ItemType Directory -Path "$staging\Assets" -Force | Out-Null
 Copy-Item "$PSScriptRoot\AppxManifest.xml" "$staging\AppxManifest.xml"
 
-# 生成简洁的灵动岛黑底胶囊占位图标
-Add-Type -AssemblyName System.Drawing
-foreach ($spec in @(
-    @{ Name = "StoreLogo.png"; Size = 50 },
-    @{ Name = "Square44x44Logo.png"; Size = 44 },
-    @{ Name = "Square150x150Logo.png"; Size = 150 }
-)) {
-    $s = $spec.Size
-    $bmp = New-Object System.Drawing.Bitmap($s, $s)
-    $g = [System.Drawing.Graphics]::FromImage($bmp)
-    $g.SmoothingMode = [System.Drawing.Drawing2D.SmoothingMode]::AntiAlias
-    $g.Clear([System.Drawing.Color]::FromArgb(255, 10, 10, 13))
-    $pw = [int]($s * 0.68)
-    $ph = [int]($s * 0.28)
-    $px = [int](($s - $pw) / 2)
-    $py = [int](($s - $ph) / 2)
-    $r = [int]($ph / 2)
-    $path = New-Object System.Drawing.Drawing2D.GraphicsPath
-    $path.AddArc($px, $py, $r * 2, $r * 2, 90, 180)
-    $path.AddArc($px + $pw - $r * 2, $py, $r * 2, $r * 2, 270, 180)
-    $path.CloseFigure()
-    $brush = New-Object System.Drawing.SolidBrush([System.Drawing.Color]::FromArgb(255, 240, 242, 248))
-    $g.FillPath($brush, $path)
-    $brush.Dispose()
-    $path.Dispose()
-    $g.Dispose()
-    $bmp.Save((Join-Path "$staging\Assets" $spec.Name), [System.Drawing.Imaging.ImageFormat]::Png)
-    $bmp.Dispose()
+# 使用 Nano Banana 生成的真实应用图标（如不存在则生成占位图）
+$realAssets = Join-Path $PSScriptRoot "Assets"
+if ((Test-Path "$realAssets\StoreLogo.png") -and (Test-Path "$realAssets\Square44x44Logo.png") -and (Test-Path "$realAssets\Square150x150Logo.png")) {
+    Copy-Item "$realAssets\*.png" "$staging\Assets\" -Force
+} else {
+    Add-Type -AssemblyName System.Drawing
+    foreach ($spec in @(
+        @{ Name = "StoreLogo.png"; Size = 50 },
+        @{ Name = "Square44x44Logo.png"; Size = 44 },
+        @{ Name = "Square150x150Logo.png"; Size = 150 }
+    )) {
+        $s = $spec.Size
+        $bmp = New-Object System.Drawing.Bitmap($s, $s)
+        $g = [System.Drawing.Graphics]::FromImage($bmp)
+        $g.SmoothingMode = [System.Drawing.Drawing2D.SmoothingMode]::AntiAlias
+        $g.Clear([System.Drawing.Color]::FromArgb(255, 10, 10, 13))
+        $g.Dispose()
+        $bmp.Save((Join-Path "$staging\Assets" $spec.Name), [System.Drawing.Imaging.ImageFormat]::Png)
+        $bmp.Dispose()
+    }
 }
 
 Write-Host "正在打包 Sparse MSIX -> $PackageOut" -ForegroundColor Cyan

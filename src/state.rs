@@ -2,7 +2,9 @@
 
 use std::time::{Duration, Instant};
 
-use crate::apps::{AppProfile, NotificationPriority, adapt_notification};
+use crate::apps::{AppProfile, NotificationPriority};
+#[cfg(test)]
+use crate::apps::adapt_notification;
 use crate::spring::{CANVAS_W, ExpandedButtons, HitAction, Rect, Spring, TOP_MARGIN, expanded_buttons};
 
 #[derive(Debug, Clone)]
@@ -34,6 +36,14 @@ pub struct NotificationItem {
     pub priority: NotificationPriority,
     pub time_label: String,
     pub is_demo: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BotMood {
+    Calm,
+    Curious,
+    Typing,
+    Sleepy,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -102,17 +112,26 @@ pub struct IslandState {
     pub media_tracking_enabled: bool,
 
     pub banner_until: Option<Instant>,
+    #[cfg(test)]
     pub next_demo_id: u32,
     pub eq_phase: f32,
 
-    // Expressive Grok Bot compact face animation state.
+    // Expressive round Grok Bot orb animation state.
+    pub mood: BotMood,
     pub next_blink_at: Instant,
     pub blink_started_at: Option<Instant>,
     pub blink_double: bool,
     pub eye_scale_y: f32,
+    pub eye_widen: Spring,
     pub gaze_x: Spring,
     pub gaze_y: Spring,
+    pub float_phase: f32,
+    pub bounce_offset: Spring,
+    pub typing_energy: f32,
+    pub typing_phase: f32,
+    pub ripple_phase: f32,
     pub pulse_phase: f32,
+    pub anim_seed: u32,
 
     pub width: Spring,
     pub height: Spring,
@@ -137,23 +156,87 @@ impl IslandState {
             auto_hide_fullscreen: true,
             media_tracking_enabled: true,
             banner_until: None,
+            #[cfg(test)]
             next_demo_id: 900_000,
             eq_phase: 0.0,
-            next_blink_at: now + Duration::from_millis(2600),
+            mood: BotMood::Calm,
+            next_blink_at: now + Duration::from_millis(2200),
             blink_started_at: None,
             blink_double: false,
             eye_scale_y: 1.0,
-            gaze_x: Spring::new(0.0, 180.0, 22.0),
-            gaze_y: Spring::new(0.0, 180.0, 22.0),
+            eye_widen: Spring::new(1.0, 260.0, 22.0),
+            gaze_x: Spring::new(0.0, 210.0, 20.0),
+            gaze_y: Spring::new(0.0, 210.0, 20.0),
+            float_phase: 0.0,
+            bounce_offset: Spring::new(0.0, 360.0, 18.0),
+            typing_energy: 0.0,
+            typing_phase: 0.0,
+            ripple_phase: 0.0,
             pulse_phase: 0.0,
-            // Tuned spring constants for crisp, Apple-like fluid morphing without jitter.
-            width: Spring::new(104.0, 320.0, 29.0),
-            height: Spring::new(30.0, 320.0, 29.0),
-            top: Spring::new(-44.0, 260.0, 26.0),
-            radius: Spring::new(15.0, 320.0, 29.0),
-            expand_t: Spring::new(0.0, 280.0, 28.0),
-            opacity: Spring::new(0.0, 240.0, 26.0),
+            anim_seed: 17,
+            // Starts as a sleek round orb popping gently from the top edge.
+            width: Spring::new(28.0, 340.0, 24.0),
+            height: Spring::new(28.0, 340.0, 24.0),
+            top: Spring::new(-46.0, 280.0, 23.0),
+            radius: Spring::new(14.0, 340.0, 24.0),
+            expand_t: Spring::new(0.0, 280.0, 26.0),
+            opacity: Spring::new(0.0, 240.0, 24.0),
         }
+    }
+
+    pub fn trigger_bounce(&mut self, impulse: f32) {
+        self.bounce_offset.velocity += impulse;
+    }
+
+    /// Updates global cursor gaze tracking and privacy-safe keyboard/activity mood.
+    /// Never inspects or stores which keys were pressed.
+    pub fn update_user_interaction(
+        &mut self,
+        dx_screen: f32,
+        dy_screen: f32,
+        dist_screen: f32,
+        typing_pulse: bool,
+        idle_ms: u32,
+    ) {
+        if dist_screen > 1.0 && idle_ms < 25_000 {
+            let norm = (dist_screen / 260.0).clamp(0.0, 1.0);
+            let ux = dx_screen / dist_screen;
+            let uy = dy_screen / dist_screen;
+            self.gaze_x.set_target(ux * 4.4 * norm);
+            self.gaze_y.set_target(uy * 3.1 * norm);
+        } else if idle_ms >= 25_000 {
+            self.gaze_x.set_target(0.0);
+            self.gaze_y.set_target(1.2);
+        }
+
+        if typing_pulse {
+            self.typing_energy = (self.typing_energy + 0.55).min(1.0);
+            self.trigger_bounce(22.0);
+        }
+
+        let prev_mood = self.mood;
+        self.mood = if idle_ms >= 30_000 {
+            BotMood::Sleepy
+        } else if self.typing_energy > 0.18 {
+            BotMood::Typing
+        } else if dist_screen < 150.0 {
+            BotMood::Curious
+        } else {
+            BotMood::Calm
+        };
+
+        if prev_mood == BotMood::Sleepy && self.mood != BotMood::Sleepy {
+            // Cute wake-up hop when the user returns after being away!
+            self.trigger_bounce(-95.0);
+        }
+
+        let widen_target = match self.mood {
+            BotMood::Curious => 1.18,
+            BotMood::Typing => 1.06,
+            BotMood::Sleepy => 0.46,
+            BotMood::Calm => 1.0,
+        };
+        self.eye_widen.set_target(widen_target);
     }
 
     pub fn push_notification(&mut self, item: NotificationItem, now: Instant) {
@@ -171,33 +254,20 @@ impl IslandState {
         }
         self.selected_notif_index = 0;
         self.banner_until = Some(now + duration);
-        // Trigger an alert blink when a new message arrives.
+        // Trigger lively alert blink, playful vertical hop, and expanding sonar ripple.
         self.blink_started_at = Some(now);
         self.blink_double = false;
+        self.ripple_phase = 0.0;
+        self.trigger_bounce(120.0);
         self.sync_targets(now);
     }
 
+    #[cfg(test)]
     pub fn push_demo_notification(&mut self, now: Instant) {
         let id = self.next_demo_id;
         self.next_demo_id = self.next_demo_id.wrapping_add(1);
         let (time_label, _) = crate::system::local_time_strings();
-        let (raw_app, aumid, raw_title, raw_body) = match id % 4 {
-            0 => (
-                "微信",
-                "WeChat",
-                "设计交流群",
-                "[3条] 小陈: 这版灵动岛动效真丝滑！",
-            ),
-            1 => ("QQ", "QQ", "老张", "[图片] 晚点一起开黑吗？"),
-            2 => (
-                "Orca",
-                "com.stablyai.orca",
-                "动态岛构建任务",
-                "Needs you: 请确认是否合并 PR #12",
-            ),
-            _ => ("微信", "WeChat", "林夕", "邀请你语音通话…"),
-        };
-        let adapted = adapt_notification(raw_app, aumid, raw_title, raw_body);
+        let adapted = adapt_notification("微信", "WeChat", "测试群", "[2条] 测试消息");
         self.push_notification(
             NotificationItem {
                 id,
@@ -326,13 +396,15 @@ impl IslandState {
         let (w, h, r, exp) = match self.current_view(now) {
             IslandView::IdleCompact => {
                 if self.notifications.is_empty() {
-                    (118.0, 34.0, 17.0, 0.0)
+                    // Pure cute circular Grok Bot orb!
+                    (44.0, 44.0, 22.0, 0.0)
                 } else {
-                    (152.0, 34.0, 17.0, 0.0)
+                    // Slightly wider rounded pill so the round bot orb sits beside the unread badge.
+                    (82.0, 42.0, 21.0, 0.0)
                 }
             }
-            IslandView::MediaCompact => (232.0, 36.0, 18.0, 0.0),
-            IslandView::NotificationBanner => (368.0, 66.0, 23.0, 0.5),
+            IslandView::MediaCompact => (236.0, 40.0, 20.0, 0.0),
+            IslandView::NotificationBanner => (368.0, 66.0, 24.0, 0.5),
             IslandView::ExpandedMedia => (388.0, 126.0, 28.0, 1.0),
             IslandView::ExpandedNotification => {
                 if self.notifications.len() > 1 {
@@ -351,10 +423,19 @@ impl IslandState {
     }
 
     pub fn current_pill_rect(&self) -> Rect {
-        let w = self.width.value.clamp(64.0, CANVAS_W - 12.0);
-        let h = self.height.value.clamp(22.0, 150.0);
+        let w = self.width.value.clamp(24.0, CANVAS_W - 12.0);
+        let h = self.height.value.clamp(24.0, 154.0);
         let x = (CANVAS_W - w) * 0.5;
-        let y = self.top.value;
+        let float_y = if !self.hovered && !self.pinned_expanded && self.expand_t.value < 0.15 {
+            self.float_phase.sin() * 1.4
+        } else {
+            0.0
+        };
+        let y = self.top.value + self.bounce_offset.value + float_y + if self.mood == BotMood::Typing {
+            self.typing_phase.sin().abs() * -1.4 * self.typing_energy
+        } else {
+            0.0
+        };
         Rect::from_xywh(x, y, w, h)
     }
 
@@ -436,8 +517,22 @@ impl IslandState {
         self.radius.step(dt);
         self.expand_t.step(dt);
         self.opacity.step(dt);
+        self.eye_widen.step(dt);
         self.gaze_x.step(dt);
         self.gaze_y.step(dt);
+        self.bounce_offset.step(dt);
+
+        // Smooth typing rhythm decay & shimmer phase.
+        self.typing_energy = (self.typing_energy - dt * 1.15).max(0.0);
+        if self.typing_energy > 0.02 {
+            self.typing_phase = (self.typing_phase + dt * 11.0) % std::f32::consts::TAU;
+        }
+
+        // Drive gentle breathing/floating on the idle orb (slower when sleepy).
+        if !self.is_hidden() {
+            let speed = if self.mood == BotMood::Sleepy { 1.1 } else { 2.2 };
+            self.float_phase = (self.float_phase + dt * speed) % std::f32::consts::TAU;
+        }
 
         // Drive natural Grok Bot blink cycle & gentle subtle eye drift.
         self.update_blink(now);
@@ -446,48 +541,46 @@ impl IslandState {
             self.eq_phase = (self.eq_phase + dt * 5.2) % std::f32::consts::TAU;
         }
         if self.has_high_priority_alert(now) && !self.is_hidden() {
-            self.pulse_phase = (self.pulse_phase + dt * 4.5) % std::f32::consts::TAU;
+            self.pulse_phase = (self.pulse_phase + dt * 4.8) % std::f32::consts::TAU;
+            self.ripple_phase = (self.ripple_phase + dt * 0.95) % 1.0;
         } else {
             self.pulse_phase = 0.0;
+            if self.ripple_phase > 0.0 && self.ripple_phase < 1.0 {
+                self.ripple_phase = (self.ripple_phase + dt * 1.4).min(1.0);
+            }
         }
     }
 
     fn update_blink(&mut self, now: Instant) {
         if self.blink_started_at.is_none() && now >= self.next_blink_at {
             self.blink_started_at = Some(now);
-            let seed = self.next_blink_at.elapsed().subsec_nanos()
-                ^ (now.elapsed().as_nanos() as u32)
-                ^ self.next_demo_id;
+            self.anim_seed = self.anim_seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            let seed = self.anim_seed ^ (now.elapsed().as_nanos() as u32);
             self.blink_double = seed.is_multiple_of(4);
-            // Subtle glance drift between blinks.
-            let drift = ((seed % 5) as f32 - 2.0) * 1.1;
-            self.gaze_x.set_target(drift);
-            self.gaze_y.set_target(if seed % 3 == 0 { 0.8 } else { 0.0 });
         }
 
         if let Some(start) = self.blink_started_at {
             let ms = now.saturating_duration_since(start).as_secs_f32() * 1000.0;
-            let single = 160.0;
-            let total = if self.blink_double { 370.0 } else { single };
+            let single = 155.0;
+            let total = if self.blink_double { 360.0 } else { single };
             if ms >= total {
                 self.blink_started_at = None;
                 self.eye_scale_y = 1.0;
-                let extra = (self.next_demo_id as u64 * 7919 + ms as u64 * 31) % 2400;
-                self.next_blink_at = now + Duration::from_millis(3200 + extra);
+                self.anim_seed = self.anim_seed.wrapping_mul(1664525).wrapping_add(1013904223);
+                let extra = (self.anim_seed as u64) % 2400;
+                self.next_blink_at = now + Duration::from_millis(3000 + extra);
             } else {
                 let local = if ms <= single {
                     ms
-                } else if ms < 210.0 {
-                    // Brief pause between double blink.
+                } else if ms < 205.0 {
                     self.eye_scale_y = 1.0;
                     return;
                 } else {
-                    ms - 210.0
+                    ms - 205.0
                 };
                 let t = (local / single).clamp(0.0, 1.0);
-                // Smooth close-and-open curve (ease sin^2).
                 let close = (t * std::f32::consts::PI).sin();
-                self.eye_scale_y = 1.0 - 0.90 * close * close;
+                self.eye_scale_y = 1.0 - 0.92 * close * close;
             }
         } else {
             self.eye_scale_y = 1.0;
@@ -509,6 +602,9 @@ impl IslandState {
         if self.blink_started_at.is_some() {
             return Some(Duration::from_millis(8));
         }
+        if self.has_active_banner(now) {
+            return self.banner_until.map(|d| d.saturating_duration_since(now).max(Duration::from_millis(16)));
+        }
         Some(self.next_blink_at.saturating_duration_since(now).max(Duration::from_millis(16)))
     }
 
@@ -520,15 +616,26 @@ impl IslandState {
             || !self.expand_t.is_settled()
             || !self.opacity.is_settled()
             || !self.gaze_x.is_settled()
-            || !self.gaze_y.is_settled();
+            || !self.gaze_y.is_settled()
+            || !self.bounce_offset.is_settled();
 
         let eq_animating =
             self.media_tracking_enabled && self.media.active && self.media.playing && !self.is_hidden();
 
         let blinking = self.blink_started_at.is_some() && !self.is_hidden();
         let high_prio = self.has_high_priority_alert(now) && !self.is_hidden();
+        let ripple_running = self.ripple_phase > 0.0 && self.ripple_phase < 1.0 && !self.is_hidden();
+        let orb_floating = !self.is_hidden() && !self.hovered && !self.pinned_expanded && self.expand_t.value < 0.05;
+        let typing_anim = self.typing_energy > 0.02 && !self.is_hidden();
 
-        springs_moving || eq_animating || blinking || high_prio || self.has_active_banner(now)
+        springs_moving
+            || eq_animating
+            || blinking
+            || high_prio
+            || ripple_running
+            || orb_floating
+            || typing_anim
+            || !self.eye_widen.is_settled()
     }
 }
 
