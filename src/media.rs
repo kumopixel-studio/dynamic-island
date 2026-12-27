@@ -72,6 +72,7 @@ fn run_media_loop(
     let mut last_signature = String::new();
     let mut last_thumb_hash: u64 = 0;
     let mut cached_thumb: Option<RgbaImage> = None;
+    let mut cached_dominant: Option<u32> = None;
     let mut last_progress_bucket: i32 = -1;
 
     loop {
@@ -91,7 +92,12 @@ fn run_media_loop(
             }
         }
 
-        let info = read_current_media(&manager, &mut last_thumb_hash, &mut cached_thumb);
+        let info = read_current_media(
+            &manager,
+            &mut last_thumb_hash,
+            &mut cached_thumb,
+            &mut cached_dominant,
+        );
         let progress_bucket = info
             .progress
             .map(|p| (p * 200.0).round() as i32)
@@ -138,12 +144,14 @@ fn read_current_media(
     manager: &GlobalSystemMediaTransportControlsSessionManager,
     last_thumb_hash: &mut u64,
     cached_thumb: &mut Option<RgbaImage>,
+    cached_dominant: &mut Option<u32>,
 ) -> MediaInfo {
     let session = match manager.GetCurrentSession() {
         Ok(s) => s,
         Err(_) => {
             *last_thumb_hash = 0;
             *cached_thumb = None;
+            *cached_dominant = None;
             return MediaInfo::default();
         }
     };
@@ -167,6 +175,7 @@ fn read_current_media(
     if title.is_empty() && artist.is_empty() {
         *last_thumb_hash = 0;
         *cached_thumb = None;
+        *cached_dominant = None;
         return MediaInfo::default();
     }
 
@@ -182,6 +191,7 @@ fn read_current_media(
             .ok()
             .and_then(|thumb_ref| thumb_ref.OpenReadAsync().ok()?.join().ok())
             .and_then(|stream| decode_thumbnail_stream(&stream));
+        *cached_dominant = cached_thumb.as_ref().and_then(extract_dominant_rgb);
     }
 
     MediaInfo {
@@ -196,7 +206,66 @@ fn read_current_media(
             0
         },
         thumbnail: cached_thumb.clone(),
+        dominant_rgb: *cached_dominant,
     }
+}
+
+/// Samples a premultiplied BGRA image to extract a tasteful dominant accent color (`0xRRGGBB`).
+pub fn extract_dominant_rgb(img: &RgbaImage) -> Option<u32> {
+    let total_px = (img.width as usize).saturating_mul(img.height as usize);
+    if total_px == 0 || img.bgra.len() < total_px * 4 {
+        return None;
+    }
+    let step = (total_px / 400).max(1);
+
+    let mut sat_r = 0u64;
+    let mut sat_g = 0u64;
+    let mut sat_b = 0u64;
+    let mut sat_n = 0u64;
+
+    let mut all_r = 0u64;
+    let mut all_g = 0u64;
+    let mut all_b = 0u64;
+    let mut all_n = 0u64;
+
+    let mut idx = 0usize;
+    while idx < total_px {
+        let base = idx * 4;
+        let a = img.bgra[base + 3] as u32;
+        if a > 180 {
+            let b = ((img.bgra[base] as u32 * 255) / a).min(255);
+            let g = ((img.bgra[base + 1] as u32 * 255) / a).min(255);
+            let r = ((img.bgra[base + 2] as u32 * 255) / a).min(255);
+            let max_c = r.max(g).max(b);
+            let min_c = r.min(g).min(b);
+            let sat = max_c - min_c;
+            let lum = (r * 299 + g * 587 + b * 114) / 1000;
+
+            if lum > 22 && lum < 238 {
+                all_r += r as u64;
+                all_g += g as u64;
+                all_b += b as u64;
+                all_n += 1;
+            }
+            if sat >= 28 && lum >= 35 && lum <= 225 {
+                sat_r += r as u64;
+                sat_g += g as u64;
+                sat_b += b as u64;
+                sat_n += 1;
+            }
+        }
+        idx += step;
+    }
+
+    let (r, g, b) = if sat_n >= 4 {
+        (sat_r / sat_n, sat_g / sat_n, sat_b / sat_n)
+    } else if all_n > 0 {
+        (all_r / all_n, all_g / all_n, all_b / all_n)
+    } else {
+        return None;
+    };
+
+    Some(((r as u32) << 16) | ((g as u32) << 8) | (b as u32))
 }
 
 fn read_timeline_progress(session: &GlobalSystemMediaTransportControlsSession) -> Option<f32> {

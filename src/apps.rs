@@ -23,6 +23,7 @@ pub enum AppKind {
     Browser,
     Mail,
     Steam,
+    Phone,
     System,
     Generic,
 }
@@ -49,6 +50,7 @@ pub struct AdaptedNotification {
     pub body: String,
     pub tag: Option<String>,
     pub priority: NotificationPriority,
+    pub otp_code: Option<String>,
 }
 
 pub fn identify_app(raw_display_name: &str, aumid: &str) -> AppProfile {
@@ -116,6 +118,15 @@ pub fn identify_app(raw_display_name: &str, aumid: &str) -> AppProfile {
         (AppKind::Mail, "邮件", 0x0A84FF)
     } else if matches("steam") {
         (AppKind::Steam, "Steam", 0x66C0F4)
+    } else if matches("microsoft.yourphone")
+        || matches("yourphone")
+        || matches("phonelink")
+        || matches("kdeconnect")
+        || matches("kde connect")
+        || raw_display_name.contains("手机连接")
+        || name_l.contains("phone link")
+    {
+        (AppKind::Phone, "手机", 0x38BDF8)
     } else if raw_display_name.is_empty()
         || raw_display_name == "系统"
         || raw_display_name == "灵动岛"
@@ -231,12 +242,138 @@ pub fn adapt_notification(
         title = app.display_name.clone();
     }
 
+    let otp_code = extract_otp_code(&title, &body);
+    if otp_code.is_some() {
+        tag = Some("验证码".to_string());
+        priority = NotificationPriority::High;
+    }
+
     AdaptedNotification {
         app,
         title,
         body,
         tag,
         priority,
+        otp_code,
+    }
+}
+
+/// Extracts a 4–8 digit verification / OTP code when the notification contains a clear OTP cue.
+pub fn extract_otp_code(title: &str, body: &str) -> Option<String> {
+    let combined = format!("{title} {body}");
+    let lower = combined.to_lowercase();
+    const KEYWORDS: &[&str] = &[
+        "验证码",
+        "动态码",
+        "校验码",
+        "安全码",
+        "确认码",
+        "登录码",
+        "口令",
+        "verification code",
+        "verify code",
+        "security code",
+        "login code",
+        "passcode",
+        "one-time",
+        "otp",
+        "2fa",
+        "pin code",
+        "auth code",
+        "code is",
+        "code:",
+        "code：",
+    ];
+
+    let mut earliest_kw: Option<usize> = None;
+    for kw in KEYWORDS {
+        if let Some(pos) = lower.find(kw) {
+            earliest_kw = Some(match earliest_kw {
+                Some(prev) => prev.min(pos),
+                None => pos,
+            });
+        }
+    }
+    let kw_pos = earliest_kw?;
+
+    let bytes = combined.as_bytes();
+    let mut i = 0usize;
+    let mut fallback: Option<String> = None;
+
+    while i < bytes.len() {
+        if !bytes[i].is_ascii_digit() {
+            i += 1;
+            continue;
+        }
+        let start = i;
+        while i < bytes.len() && bytes[i].is_ascii_digit() {
+            i += 1;
+        }
+        let end = i;
+        let len = end - start;
+        if !(4..=8).contains(&len) {
+            continue;
+        }
+
+        // Reject numbers glued to dates/times/versions (e.g. 2026-12-28, 15:00, 1.2345).
+        let prev_is_sep = start > 0
+            && matches!(bytes[start - 1], b':' | b'.' | b'/' | b'-')
+            && start > 1
+            && bytes[start - 2].is_ascii_digit();
+        let next_is_sep = end < bytes.len()
+            && matches!(bytes[end], b':' | b'.' | b'/' | b'-')
+            && end + 1 < bytes.len()
+            && bytes[end + 1].is_ascii_digit();
+        if prev_is_sep || next_is_sep {
+            continue;
+        }
+
+        // Reject alphanumeric words containing digits (e.g. order IDs or URLs).
+        let prev_alnum = start > 0 && bytes[start - 1].is_ascii_alphabetic();
+        let next_alnum = end < bytes.len() && bytes[end].is_ascii_alphabetic();
+        if prev_alnum || next_alnum {
+            continue;
+        }
+
+        let token = &combined[start..end];
+        if len == 4
+            && let Ok(year) = token.parse::<u32>()
+            && (2020..=2035).contains(&year)
+            && combined[end..].starts_with('年')
+        {
+            continue;
+        }
+
+        if start >= kw_pos {
+            return Some(token.to_string());
+        }
+        if fallback.is_none() {
+            fallback = Some(token.to_string());
+        }
+    }
+
+    fallback
+}
+
+/// Returns candidate lowercase Win32 executable names used for click-to-jump window activation.
+pub fn app_process_names(kind: AppKind) -> &'static [&'static str] {
+    match kind {
+        AppKind::QQ => &["qq.exe", "qqnt.exe", "tim.exe"],
+        AppKind::WeChat => &["weixin.exe", "wechat.exe"],
+        AppKind::Orca => &["orca.exe"],
+        AppKind::Feishu => &["feishu.exe", "lark.exe"],
+        AppKind::DingTalk => &["dingtalk.exe"],
+        AppKind::Telegram => &["telegram.exe"],
+        AppKind::Discord => &["discord.exe"],
+        AppKind::Slack => &["slack.exe"],
+        AppKind::Teams => &["ms-teams.exe", "teams.exe"],
+        AppKind::Codex => &["codex.exe"],
+        AppKind::VsCode => &["code.exe"],
+        AppKind::Browser => &["chrome.exe", "msedge.exe", "firefox.exe", "arc.exe"],
+        AppKind::Mail => &["olk.exe", "outlook.exe", "thunderbird.exe"],
+        AppKind::Steam => &["steam.exe"],
+        AppKind::Phone => &["phoneexperiencehost.exe"],
+        AppKind::System | AppKind::Generic => &[],
     }
 }
 
@@ -291,6 +428,7 @@ pub fn adapt_flash_notification(app: AppProfile, window_title: &str) -> AdaptedN
         body,
         tag: Some("新消息".to_string()),
         priority: NotificationPriority::Normal,
+        otp_code: None,
     }
 }
 
@@ -412,5 +550,36 @@ mod tests {
 
         let done = adapt_notification("Orca", "com.stablyai.orca", "Build", "任务已完成");
         assert_eq!(done.tag.as_deref(), Some("已完成"));
+    }
+
+    #[test]
+    fn extracts_otp_codes_and_identifies_phone_link() {
+        assert_eq!(
+            identify_app("手机连接", "Microsoft.YourPhone_8wekyb3d8bbwe!App").kind,
+            AppKind::Phone
+        );
+        assert_eq!(
+            extract_otp_code("短信", "【腾讯】您的验证码为 482913，5分钟内有效"),
+            Some("482913".to_string())
+        );
+        assert_eq!(
+            extract_otp_code("GitHub", "Your login code is 839201."),
+            Some("839201".to_string())
+        );
+        assert_eq!(
+            extract_otp_code("日历提醒", "2026年 下午 15:30 开会，共 2026 元"),
+            None
+        );
+
+        let sms = adapt_notification(
+            "手机连接",
+            "Microsoft.YourPhone_8wekyb3d8bbwe!App",
+            "银行短信",
+            "您正在登录，动态码：739104，切勿泄露。",
+        );
+        assert_eq!(sms.app.kind, AppKind::Phone);
+        assert_eq!(sms.otp_code.as_deref(), Some("739104"));
+        assert_eq!(sms.tag.as_deref(), Some("验证码"));
+        assert_eq!(sms.priority, NotificationPriority::High);
     }
 }

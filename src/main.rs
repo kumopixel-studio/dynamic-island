@@ -1,6 +1,7 @@
 #![windows_subsystem = "windows"]
 
 mod apps;
+mod config;
 mod media;
 mod notifications;
 mod renderer;

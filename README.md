@@ -6,7 +6,7 @@
 
 <p align="center">
   An ultra-lightweight native <b>Dynamic Island</b> for Windows 10/11 built with <b>Rust</b> and <b><a href="https://github.com/microsoft/windows-rs">microsoft/windows-rs</a></b>.<br/>
-  Round Grok Bot orb · Cursor gaze tracking · Apple-style capsules · Zero WebView · Single executable.
+  Round Grok Bot orb · One-click OTP copy · Matte Bento cards · Zero WebView · Single executable.
 </p>
 
 <p align="center">
@@ -32,6 +32,13 @@
 - **Unified open-source flat app icons & adapters**: 15 crisp rounded flat icons built from **Remix Icon / IconPark / Material Design Icons** (Apache-2.0) covering **WeChat, QQ, Orca, Feishu, DingTalk, Telegram, Discord, Slack, Teams, Codex, VS Code, Chrome/browsers, Steam, Mail, and System** — plus automatic Windows `AppInfo::DisplayInfo::GetLogo` fetching for every other installed app.
 - **Click-through outside the pill**: Dynamic `WM_NCHITTEST` hit-testing lets clicks outside the rounded pill pass straight through to apps underneath.
 - **Media playback (SMTC)**: Live track title, artist, album art thumbnail (decoded via WIC), animated equalizer bars, playback progress bar, and Previous / Play-Pause / Next controls.
+- **OTP / Verification Code Auto-Extract & One-Click Copy**: Automatically detects 4–8 digit verification codes from SMS (via Windows Phone Link / KDE Connect), QQ, WeChat, or mail, renders crisp spaced tabular digits, and puts a one-click **Copy** pill right inside the capsule (flips to **Copied** and retracts).
+- **Click Notification to Jump Straight to App**: Clicking an expanded notification card activates its source window (QQ / WeChat / Orca / Feishu / Phone Link, etc.) and clears the alert automatically.
+- **Refract-Inspired Matte Bento Cards & Native HUD**:
+  - Expanded status dashboard uses sleek dual matte Bento cards (circular battery ring + fat solid volume pill with **click-to-mute & scroll-wheel adjustment**), plus live **volume / mute / power HUD** capsules on hardware key presses or charger plug-in;
+  - Media card samples album art dominant color for a subtle ambient tint and uses a solid white circular play/pause button;
+  - Apple-style **microphone (amber) / camera (green) privacy indicator dot** tucked inside the orb rim when active.
+- **Preferences & Memory Slimming**: **5 flat accent themes**, **multi-monitor Follow Cursor mode**, **Quiet mode (light dot only)**, **Launch at startup**, lazy-loaded built-in icons, and automatic idle working-set trimming.
 - **Dual-channel notification & QQ / WeChat listening**:
   - **Channel 1 (Real-time Windows Toast)**: Subscribes to `UserNotificationListener::NotificationChanged` for near-zero-latency capture, parses both `ToastGeneric` and legacy Win32/Electron templates (`ToastText02` / `ToastImageAndText02`), and re-triggers banners on same-ID content updates.
   - **Channel 2 (Zero-injection taskbar-flash fallback)**: Uses official Win32 `RegisterShellHookWindow` (`HSHELL_FLASH`, works even in Portable mode) to detect new messages from **QQ / QQNT / TIM / WeChat 4.x (`Weixin.exe`) / Feishu / DingTalk / Telegram / Discord / Slack / Teams / Orca** even when Windows Toast banners aren't emitted — with automatic Toast deduplication and auto-dismiss when you focus the chat window.
@@ -62,8 +69,8 @@ src/
 
 Grab the latest release from [**GitHub Releases**](https://github.com/kumopixel-studio/dynamic-island/releases):
 
-- **`DynamicIsland-v0.2.1-x64-Setup.zip`** *(Recommended)*: Full installer with one-click `install.ps1` (installs to `%LOCALAPPDATA%\Programs\DynamicIsland`, registers the Sparse Package for all Windows notifications, and creates Desktop/Start Menu shortcuts). Includes `uninstall.ps1`.
-- **`DynamicIsland-v0.2.1-x64-portable.zip`**: Zero-install portable single executable for SMTC media controls, Grok Bot orb, system status, fullscreen auto-hide, and auto-update checks.
+- **`DynamicIsland-v0.3.0-x64-Setup.zip`** *(Recommended)*: Full installer with one-click `install.ps1` (installs to `%LOCALAPPDATA%\Programs\DynamicIsland`, registers the Sparse Package for all Windows notifications, and creates Desktop/Start Menu shortcuts). Includes `uninstall.ps1`.
+- **`DynamicIsland-v0.3.0-x64-portable.zip`**: Zero-install portable single executable for SMTC media controls, Grok Bot orb, volume/power HUD, system status, privacy indicators, fullscreen auto-hide, and auto-update checks.
 
 > Note: Production release builds contain **no** demo/test menu items.
 

@@ -6,7 +6,7 @@
 
 <p align="center">
   基于 <b>Rust</b> 与 <b><a href="https://github.com/microsoft/windows-rs">microsoft/windows-rs</a></b> 打造的极轻量 Windows 10/11 原生灵动岛。<br/>
-  圆形 Grok Bot 伴侣 · 视线跟随鼠标 · 苹果流线胶囊 · 无 WebView · 单文件分发。
+  圆形 Grok Bot 伴侣 · 验证码一键复制 · 暗色哑光 Bento 卡片 · 零 WebView · 单文件分发。
 </p>
 
 <p align="center">
@@ -32,6 +32,13 @@
 - **主流应用真实扁平图标与适配**：内置基于 **Remix Icon / IconPark / Material Design Icons**（Apache-2.0 开源图标库）统一制作的 **微信、QQ、Orca、飞书、钉钉、Telegram、Discord、Slack、Teams、Codex、VS Code、浏览器、Steam、邮件、系统通知** 15 款高清圆角扁平图标；其余已安装应用自动通过 Windows `AppInfo::DisplayInfo::GetLogo` 读取真实图标。
 - **胶囊外鼠标穿透**：通过动态 `WM_NCHITTEST` 精确判断圆角胶囊范围，胶囊外的所有点击直接穿透到下方窗口。
 - **媒体控制（SMTC）**：实时读取系统媒体会话的歌名、歌手、封面缩略图（WIC 解码）、播放进度条，支持动画频谱和上一首 / 播放暂停 / 下一首控制。
+- **验证码自动提取与一键复制（Refract 灵感）**：收到短信 / QQ / 微信 / 手机连接（Phone Link）里的 4–8 位验证码时，自动突出显示等宽数字并在胶囊右侧出现 **「复制」** 按钮，点击即复制到剪贴板并变为「已复制」自动收回。
+- **点击通知直达原应用窗口**：展开通知后点击卡片正文即可直接唤起 QQ / 微信 / Orca / 飞书 / 手机连接等对应窗口并自动消除提醒。
+- **Refract 风暗色哑光 Bento 卡片与原生 HUD**：
+  - 展开状态面板采用双列哑光 Bento 子卡（圆环电池电量 + 粗胶囊音量条，支持**点击静音 & 滚轮调音**），按下系统音量键或插拔电源自动弹出流畅 HUD 胶囊；
+  - 媒体卡片自动提取专辑封面主色生成极克制的暗暖色微光底，搭配纯白圆形播放键；
+  - 检测到麦克风 / 摄像头被调用时，圆球右上角亮起极简 Apple 风隐私微点（橙 / 绿）。
+- **个性化与内存优化**：内置 **5 套纯平强调色主题**（极光蓝 / 青柠绿 / 珊瑚红 / 琥珀橙 / 微光紫）、**跟随鼠标所在屏幕（多显示器）**、**静默模式（仅亮呼吸光点）**、**开机自启**，并将内置图标改为按需懒加载 + 闲时自动回收冷页面内存。
 - **双通道系统通知与 QQ / 微信消息监听**：
   - **通道 1（实时 Toast 监听）**：通过 `UserNotificationListener` 实时订阅 `NotificationChanged` 事件（零延迟捕获，兼容 `ToastGeneric` 与 Electron/Win32 传统模板，同 ID 内容更新自动刷新弹窗），完整获取应用图标、联系人标题与消息正文。
   - **通道 2（任务栏闪烁无侵入兜底）**：通过官方 Win32 `RegisterShellHookWindow`（`HSHELL_FLASH`，零注入、绿色版也可用）自动感知 **QQ / QQNT / TIM / 微信 4.x（Weixin.exe）/ 飞书 / 钉钉 / Telegram / Discord / Slack / Teams / Orca** 的任务栏新消息闪烁提醒；与系统 Toast 自动去重，切回聊天窗口后自动消除。
@@ -62,8 +69,8 @@ src/
 
 前往 [**GitHub Releases**](https://github.com/kumopixel-studio/dynamic-island/releases) 下载对应安装包：
 
-- **`DynamicIsland-v0.2.1-x64-Setup.zip`**（推荐）：解压后右键以 PowerShell 运行 `install.ps1`，自动安装到 `%LOCALAPPDATA%\Programs\DynamicIsland`、导入签名证书并注册 Sparse Package 以接管全部 Windows 通知，同时创建桌面与开始菜单快捷方式；卸载运行 `uninstall.ps1` 即可。
-- **`DynamicIsland-v0.2.1-x64-portable.zip`**：绿色免安装单文件版本，双击即用（支持圆形 Grok Bot 动画、媒体控制、时间/电量/音量、全屏自动隐藏与自动检查更新）。
+- **`DynamicIsland-v0.3.0-x64-Setup.zip`**（推荐）：解压后右键以 PowerShell 运行 `install.ps1`，自动安装到 `%LOCALAPPDATA%\Programs\DynamicIsland`、导入签名证书并注册 Sparse Package 以接管全部 Windows 通知，同时创建桌面与开始菜单快捷方式；卸载运行 `uninstall.ps1` 即可。
+- **`DynamicIsland-v0.3.0-x64-portable.zip`**：绿色免安装单文件版本，双击即用（支持圆形 Grok Bot 动画、媒体控制、音量/电源 HUD、时间/电量/隐私指示灯、全屏自动隐藏与自动检查更新）。
 
 > 说明：正式发布的用户版本已完全移除所有测试通知菜单与演示数据。
 

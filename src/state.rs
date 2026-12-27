@@ -5,7 +5,11 @@ use std::time::{Duration, Instant};
 use crate::apps::{AppKind, AppProfile, NotificationPriority};
 #[cfg(test)]
 use crate::apps::adapt_notification;
-use crate::spring::{CANVAS_W, ExpandedButtons, HitAction, Rect, Spring, TOP_MARGIN, expanded_buttons};
+use crate::config::AccentTheme;
+use crate::spring::{
+    CANVAS_W, ExpandedButtons, HitAction, Rect, Spring, TOP_MARGIN, banner_otp_button,
+    expanded_buttons,
+};
 use crate::updater::UpdateState;
 
 #[derive(Debug, Clone)]
@@ -25,6 +29,7 @@ pub struct MediaInfo {
     pub progress: Option<f32>,
     pub thumbnail_id: u64,
     pub thumbnail: Option<RgbaImage>,
+    pub dominant_rgb: Option<u32>,
 }
 
 #[derive(Debug, Clone)]
@@ -35,12 +40,20 @@ pub struct NotificationItem {
     pub body: String,
     pub tag: Option<String>,
     pub priority: NotificationPriority,
+    pub otp_code: Option<String>,
+    pub source_hwnd: Option<isize>,
     pub time_label: String,
     // Real app logo fetched from Windows AppInfo::DisplayInfo::GetLogo when available.
     pub app_logo: Option<RgbaImage>,
     pub logo_id: u64,
     pub is_demo: bool,
     pub is_flash_alert: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HudKind {
+    Volume { percent: u8, muted: bool },
+    Power { charging: bool, battery_percent: Option<u8> },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -74,6 +87,7 @@ impl NotificationAccessStatus {
 pub enum IslandView {
     IdleCompact,
     MediaCompact,
+    HudBanner,
     NotificationBanner,
     ExpandedMedia,
     ExpandedNotification,
@@ -87,6 +101,8 @@ pub struct SystemSnapshot {
     pub battery_percent: Option<u8>,
     pub charging: bool,
     pub fullscreen_active: bool,
+    pub mic_active: bool,
+    pub cam_active: bool,
 }
 
 impl Default for SystemSnapshot {
@@ -97,6 +113,8 @@ impl Default for SystemSnapshot {
             battery_percent: None,
             charging: false,
             fullscreen_active: false,
+            mic_active: false,
+            cam_active: false,
         }
     }
 }
@@ -115,7 +133,11 @@ pub struct IslandState {
     pub prefer_notifications_tab: bool,
     pub auto_hide_fullscreen: bool,
     pub media_tracking_enabled: bool,
+    pub quiet_mode: bool,
+    pub accent: AccentTheme,
 
+    pub hud: Option<(HudKind, Instant)>,
+    pub otp_copied_until: Option<Instant>,
     pub banner_until: Option<Instant>,
     #[cfg(test)]
     pub next_demo_id: u32,
@@ -160,6 +182,10 @@ impl IslandState {
             prefer_notifications_tab: false,
             auto_hide_fullscreen: true,
             media_tracking_enabled: true,
+            quiet_mode: false,
+            accent: AccentTheme::Glacier,
+            hud: None,
+            otp_copied_until: None,
             banner_until: None,
             #[cfg(test)]
             next_demo_id: 900_000,
@@ -241,16 +267,25 @@ impl IslandState {
             self.notifications.remove(pos);
         }
 
-        let duration = match item.priority {
-            NotificationPriority::High => Duration::from_secs(6),
-            NotificationPriority::Normal => Duration::from_millis(3200),
+        let suppress_banner =
+            self.quiet_mode && item.priority != NotificationPriority::High && item.otp_code.is_none();
+        let duration = if item.otp_code.is_some() {
+            Duration::from_secs(10)
+        } else {
+            match item.priority {
+                NotificationPriority::High => Duration::from_secs(6),
+                NotificationPriority::Normal => Duration::from_millis(3200),
+            }
         };
         self.notifications.insert(0, item);
         if self.notifications.len() > 30 {
             self.notifications.truncate(30);
         }
         self.selected_notif_index = 0;
-        self.banner_until = Some(now + duration);
+        self.otp_copied_until = None;
+        if !suppress_banner {
+            self.banner_until = Some(now + duration);
+        }
         // Trigger lively alert blink, playful vertical hop, and expanding sonar ripple.
         self.blink_started_at = Some(now);
         self.blink_double = false;
@@ -292,6 +327,8 @@ impl IslandState {
                 body: adapted.body,
                 tag: adapted.tag,
                 priority: adapted.priority,
+                otp_code: adapted.otp_code,
+                source_hwnd: None,
                 time_label,
                 app_logo: None,
                 logo_id: 0,
@@ -379,9 +416,37 @@ impl IslandState {
         self.sync_targets(now);
     }
 
+    /// Shows a transient system HUD capsule (volume, mute, power) for `duration`.
+    pub fn show_hud(&mut self, kind: HudKind, duration: Duration, now: Instant) {
+        self.hud = Some((kind, now + duration));
+        self.sync_targets(now);
+    }
+
+    pub fn has_active_hud(&self, now: Instant) -> bool {
+        matches!(self.hud, Some((_, deadline)) if now < deadline)
+    }
+
+    pub fn is_otp_copied(&self, now: Instant) -> bool {
+        matches!(self.otp_copied_until, Some(deadline) if now < deadline)
+    }
+
+    pub fn mark_otp_copied(&mut self, now: Instant) {
+        let short = now + Duration::from_millis(1100);
+        self.otp_copied_until = Some(short);
+        self.banner_until = Some(short);
+        if self.pinned_expanded {
+            self.pin_collapse_at = Some(short);
+        }
+        self.trigger_bounce(-55.0);
+        self.sync_targets(now);
+    }
+
     /// Snappily collapses any expanded card or active notification banner back to the idle orb.
     pub fn collapse_immediately(&mut self, now: Instant) -> bool {
-        let was_open = self.hovered || self.pinned_expanded || self.banner_until.is_some();
+        let was_open = self.hovered
+            || self.pinned_expanded
+            || self.banner_until.is_some()
+            || self.hud.is_some();
         if !was_open {
             return false;
         }
@@ -389,6 +454,7 @@ impl IslandState {
         self.pinned_expanded = false;
         self.pin_collapse_at = None;
         self.banner_until = None;
+        self.hud = None;
         self.sync_targets(now);
         true
     }
@@ -409,7 +475,9 @@ impl IslandState {
         if expanded {
             if self.prefer_notifications_tab && has_notif {
                 IslandView::ExpandedNotification
-            } else if self.has_active_banner(now) && has_notif {
+            } else if self.has_active_hud(now) {
+            IslandView::HudBanner
+        } else if self.has_active_banner(now) && has_notif {
                 IslandView::ExpandedNotification
             } else if has_media {
                 IslandView::ExpandedMedia
@@ -418,6 +486,8 @@ impl IslandState {
             } else {
                 IslandView::ExpandedStatus
             }
+        } else if self.has_active_hud(now) {
+            IslandView::HudBanner
         } else if self.has_active_banner(now) && has_notif {
             IslandView::NotificationBanner
         } else if has_media {
@@ -443,17 +513,31 @@ impl IslandState {
                 (46.0, 46.0, 23.0, 0.0)
             }
             IslandView::MediaCompact => (232.0, 38.0, 19.0, 0.0),
+            IslandView::HudBanner => (256.0, 42.0, 21.0, 0.25),
             // Ultra-slim streamlined Apple-style capsule banner (perfect semicircular ends).
-            IslandView::NotificationBanner => (332.0, 50.0, 25.0, 0.45),
-            IslandView::ExpandedMedia => (380.0, 124.0, 28.0, 1.0),
+            IslandView::NotificationBanner => {
+                let has_otp = self
+                    .selected_notification()
+                    .and_then(|n| n.otp_code.as_ref())
+                    .is_some();
+                let w = if has_otp { 344.0 } else { 332.0 };
+                (w, 50.0, 25.0, 0.45)
+            }
+            IslandView::ExpandedMedia => (384.0, 126.0, 28.0, 1.0),
             IslandView::ExpandedNotification => {
-                if self.notifications.len() > 1 {
-                    (364.0, 124.0, 26.0, 1.0)
+                let has_otp = self
+                    .selected_notification()
+                    .and_then(|n| n.otp_code.as_ref())
+                    .is_some();
+                if has_otp && self.notifications.len() > 1 {
+                    (368.0, 146.0, 26.0, 1.0)
+                } else if self.notifications.len() > 1 || has_otp {
+                    (368.0, 126.0, 26.0, 1.0)
                 } else {
-                    (364.0, 108.0, 26.0, 1.0)
+                    (368.0, 112.0, 26.0, 1.0)
                 }
             }
-            IslandView::ExpandedStatus => (360.0, 112.0, 26.0, 1.0),
+            IslandView::ExpandedStatus => (368.0, 132.0, 26.0, 1.0),
         };
 
         self.width.set_target(w);
@@ -518,6 +602,14 @@ impl IslandState {
                 if self.media_tracking_enabled && self.media.active && btns.tab.contains(x, y) {
                     return HitAction::SwitchTab;
                 }
+                if let Some(notif) = self.selected_notification() {
+                    if notif.otp_code.is_some() && btns.otp_copy.contains(x, y) {
+                        return HitAction::CopyOtp;
+                    }
+                    if btns.notif_open.contains(x, y) {
+                        return HitAction::OpenNotificationApp;
+                    }
+                }
             }
             IslandView::ExpandedStatus => {
                 if btns.status_footer.contains(x, y) {
@@ -532,8 +624,19 @@ impl IslandState {
                         return HitAction::OpenNotificationSettings;
                     }
                 }
+                if btns.status_volume.contains(x, y) {
+                    return HitAction::ToggleMute;
+                }
             }
-            IslandView::NotificationBanner => {}
+            IslandView::NotificationBanner => {
+                if let Some(notif) = self.selected_notification()
+                    && notif.otp_code.is_some()
+                    && banner_otp_button(pill).contains(x, y)
+                {
+                    return HitAction::CopyOtp;
+                }
+            }
+            IslandView::HudBanner => {}
             _ => {}
         }
 
@@ -541,6 +644,16 @@ impl IslandState {
     }
 
     pub fn step(&mut self, dt: f32, now: Instant) {
+        if let Some((_, deadline)) = self.hud {
+            if now >= deadline {
+                self.hud = None;
+            }
+        }
+        if let Some(deadline) = self.otp_copied_until {
+            if now >= deadline {
+                self.otp_copied_until = None;
+            }
+        }
         if let Some(deadline) = self.banner_until {
             if now >= deadline {
                 self.banner_until = None;
@@ -648,6 +761,11 @@ impl IslandState {
         }
         if self.blink_started_at.is_some() {
             return Some(Duration::from_millis(8));
+        }
+        if self.has_active_hud(now) {
+            return self
+                .hud
+                .map(|(_, d)| d.saturating_duration_since(now).max(Duration::from_millis(16)));
         }
         if self.has_active_banner(now) {
             return self
@@ -805,6 +923,8 @@ mod tests {
                 body: qq_flash.body,
                 tag: qq_flash.tag,
                 priority: qq_flash.priority,
+                otp_code: None,
+                source_hwnd: Some(0x1234),
                 time_label: "02:00".to_string(),
                 app_logo: None,
                 logo_id: 0,
@@ -827,6 +947,8 @@ mod tests {
                 body: qq_real.body,
                 tag: qq_real.tag,
                 priority: qq_real.priority,
+                otp_code: None,
+                source_hwnd: None,
                 time_label: "02:00".to_string(),
                 app_logo: None,
                 logo_id: 0,
@@ -851,6 +973,8 @@ mod tests {
                 body: "[2条] 晚点开黑！".to_string(),
                 tag: Some("2条".to_string()),
                 priority: NotificationPriority::Normal,
+                otp_code: None,
+                source_hwnd: None,
                 time_label: "02:01".to_string(),
                 app_logo: None,
                 logo_id: 0,
@@ -880,6 +1004,8 @@ mod tests {
                 body: qq_flash.body,
                 tag: qq_flash.tag,
                 priority: qq_flash.priority,
+                otp_code: None,
+                source_hwnd: Some(0x5678),
                 time_label: "02:00".to_string(),
                 app_logo: None,
                 logo_id: 0,
@@ -892,6 +1018,106 @@ mod tests {
         assert_eq!(state.notifications.len(), 1);
         assert!(state.dismiss_flash_alerts_for_app(AppKind::QQ, t0));
         assert!(state.notifications.is_empty());
+    }
+
+    #[test]
+    fn hud_expires_quiet_mode_and_otp_hit_tests_work() {
+        let mut state = IslandState::new();
+        let t0 = Instant::now();
+        state.show_hud(
+            HudKind::Volume {
+                percent: 72,
+                muted: false,
+            },
+            Duration::from_millis(1200),
+            t0,
+        );
+        assert_eq!(state.current_view(t0), IslandView::HudBanner);
+        let t1 = t0 + Duration::from_millis(1300);
+        state.step(0.016, t1);
+        assert_eq!(state.current_view(t1), IslandView::IdleCompact);
+
+        // Quiet mode suppresses normal banners but lets OTP pop through.
+        state.quiet_mode = true;
+        let normal = adapt_notification("微信", "WeChat", "群聊", "晚安");
+        state.push_notification(
+            NotificationItem {
+                id: 10,
+                app: normal.app,
+                title: normal.title,
+                body: normal.body,
+                tag: normal.tag,
+                priority: normal.priority,
+                otp_code: normal.otp_code,
+                source_hwnd: None,
+                time_label: "02:10".to_string(),
+                app_logo: None,
+                logo_id: 0,
+                is_demo: false,
+                is_flash_alert: false,
+            },
+            t1,
+        );
+        assert!(!state.has_active_banner(t1));
+
+        let otp = adapt_notification(
+            "手机连接",
+            "Microsoft.YourPhone_8wekyb3d8bbwe!App",
+            "短信",
+            "验证码 482913",
+        );
+        state.push_notification(
+            NotificationItem {
+                id: 11,
+                app: otp.app,
+                title: otp.title,
+                body: otp.body,
+                tag: otp.tag,
+                priority: otp.priority,
+                otp_code: otp.otp_code,
+                source_hwnd: None,
+                time_label: "02:11".to_string(),
+                app_logo: None,
+                logo_id: 0,
+                is_demo: false,
+                is_flash_alert: false,
+            },
+            t1,
+        );
+        assert_eq!(state.current_view(t1), IslandView::NotificationBanner);
+        for _ in 0..80 {
+            state.step(0.01, t1);
+        }
+        let pill = state.current_pill_rect();
+        let copy_btn = banner_otp_button(pill);
+        assert_eq!(
+            state.hit_test(
+                (copy_btn.left + copy_btn.right) * 0.5,
+                (copy_btn.top + copy_btn.bottom) * 0.5,
+                t1,
+            ),
+            HitAction::CopyOtp
+        );
+
+        state.hovered = true;
+        state.sync_targets(t1);
+        for _ in 0..80 {
+            state.step(0.01, t1);
+        }
+        let exp_pill = state.current_pill_rect();
+        let btns = expanded_buttons(exp_pill);
+        assert_eq!(
+            state.hit_test(
+                (btns.otp_copy.left + btns.otp_copy.right) * 0.5,
+                (btns.otp_copy.top + btns.otp_copy.bottom) * 0.5,
+                t1,
+            ),
+            HitAction::CopyOtp
+        );
+        assert_eq!(
+            state.hit_test(exp_pill.left + 40.0, exp_pill.top + 60.0, t1),
+            HitAction::OpenNotificationApp
+        );
     }
 
     #[test]

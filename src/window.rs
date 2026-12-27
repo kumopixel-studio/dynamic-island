@@ -6,8 +6,8 @@ use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, LRESULT, POINT, WAIT_OBJECT_0, WPARAM};
 use windows::Win32::Graphics::Gdi::{
-    ClientToScreen, GetMonitorInfoW, MONITOR_DEFAULTTOPRIMARY, MONITORINFO, MonitorFromPoint,
-    ScreenToClient,
+    ClientToScreen, GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTOPRIMARY,
+    MONITORINFO, MonitorFromPoint, ScreenToClient,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::SystemInformation::GetTickCount;
@@ -26,35 +26,43 @@ use windows::Win32::UI::Shell::{
     ShellExecuteW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    AppendMenuW, CW_USEDEFAULT, CreatePopupMenu, CreateWindowExW, DefWindowProcW,
-    DeregisterShellHookWindow, DestroyMenu, DestroyWindow, DispatchMessageW, GetCursorPos,
-    GetForegroundWindow, GetWindowTextW, GetWindowThreadProcessId, GWLP_USERDATA,
-    HSHELL_WINDOWACTIVATED, HTCLIENT, HTTRANSPARENT, IDI_APPLICATION, KillTimer, LoadIconW,
-    MF_CHECKED, MF_SEPARATOR, MF_STRING, MF_UNCHECKED, MSG, MWMO_INPUTAVAILABLE,
-    MsgWaitForMultipleObjectsEx, PM_REMOVE, PeekMessageW, PostQuitMessage, QS_ALLINPUT,
-    RegisterClassW, RegisterShellHookWindow, RegisterWindowMessageW, SW_SHOWNOACTIVATE,
-    SWP_NOACTIVATE, SWP_NOZORDER, SetForegroundWindow, SetTimer, SetWindowLongPtrW, SetWindowPos,
-    ShowWindow, TPM_BOTTOMALIGN, TPM_LEFTALIGN, TPM_RETURNCMD, TrackPopupMenu, TranslateMessage,
-    WM_APP, WM_DESTROY, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_LBUTTONUP, WM_MOUSEMOVE, WM_NCHITTEST,
+    AllowSetForegroundWindow, AppendMenuW, BringWindowToTop, CW_USEDEFAULT, CreatePopupMenu,
+    CreateWindowExW, DefWindowProcW, DeregisterShellHookWindow, DestroyMenu, DestroyWindow,
+    DispatchMessageW, EnumWindows, GWLP_USERDATA, GetCursorPos, GetForegroundWindow,
+    GetWindowTextW, GetWindowThreadProcessId, HSHELL_WINDOWACTIVATED, HTCLIENT, HTTRANSPARENT,
+    IDI_APPLICATION, IsIconic, IsWindow, IsWindowVisible, KillTimer, LoadIconW, MF_CHECKED,
+    MF_POPUP, MF_SEPARATOR, MF_STRING, MF_UNCHECKED, MSG, MWMO_INPUTAVAILABLE,
+    MsgWaitForMultipleObjectsEx, PBT_APMPOWERSTATUSCHANGE, PM_REMOVE, PeekMessageW,
+    PostQuitMessage, QS_ALLINPUT, RegisterClassW, RegisterShellHookWindow, RegisterWindowMessageW,
+    SW_RESTORE, SW_SHOW, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOZORDER, SetForegroundWindow,
+    SetTimer, SetWindowLongPtrW, SetWindowPos, ShowWindow, TPM_BOTTOMALIGN, TPM_LEFTALIGN,
+    TPM_RETURNCMD, TrackPopupMenu, TranslateMessage, WM_APP, WM_DESTROY, WM_DISPLAYCHANGE,
+    WM_DPICHANGED, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCHITTEST, WM_POWERBROADCAST,
     WM_QUIT, WM_RBUTTONUP, WM_TIMER, WNDCLASSW, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP,
     WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
-use windows::core::{HSTRING, PCWSTR, PWSTR, Result, w};
+use windows::core::{BOOL, HSTRING, PCWSTR, PWSTR, Result, w};
 
-use crate::apps::{AppKind, adapt_flash_notification, identify_im_process};
+use crate::apps::{AppKind, adapt_flash_notification, app_process_names, identify_im_process};
+use crate::config::{AccentTheme, AppConfig, MonitorMode};
 use crate::media::{MediaCommand, MediaEvent, MediaWorker, spawn_media_worker};
 use crate::notifications::{
     NotifCommand, NotifEvent, NotificationWorker, spawn_notification_worker,
 };
 use crate::renderer::Renderer;
 use crate::spring::{CANVAS_H, CANVAS_W, HitAction};
-use crate::state::{IslandState, NotificationItem};
-use crate::system::{local_time_strings, query_system_snapshot};
+use crate::state::{HudKind, IslandState, IslandView, NotificationItem};
+use crate::system::{
+    adjust_master_volume, copy_text_to_clipboard, is_autostart_enabled, local_time_strings,
+    query_battery, query_master_volume, query_system_snapshot, set_autostart_enabled,
+    toggle_master_mute, trim_idle_working_set,
+};
 use crate::updater::{
     CURRENT_VERSION, UpdateCommand, UpdateEvent, UpdateState, UpdaterWorker, spawn_updater_worker,
 };
 
 const TIMER_SYSTEM_ID: usize = 2;
+const TIMER_AUDIO_ID: usize = 3;
 const WM_TRAY_ICON: u32 = WM_APP + 1;
 const WM_MEDIA_UPDATE: u32 = WM_APP + 2;
 const WM_NOTIF_UPDATE: u32 = WM_APP + 3;
@@ -68,6 +76,10 @@ const MENU_RETRY_NOTIF_ACCESS: usize = 1005;
 const MENU_AUTO_HIDE_FS: usize = 1006;
 const MENU_MEDIA_TRACK: usize = 1007;
 const MENU_CHECK_UPDATE: usize = 1008;
+const MENU_FOLLOW_CURSOR: usize = 1009;
+const MENU_QUIET_MODE: usize = 1010;
+const MENU_AUTOSTART: usize = 1011;
+const MENU_ACCENT_BASE: usize = 1100;
 const MENU_EXIT: usize = 1099;
 
 const HOVER_LEAVE_DEBOUNCE: Duration = Duration::from_millis(110);
@@ -78,6 +90,10 @@ const FLASH_NOTIF_ID_START: u32 = 0xF000_0001;
 struct AppData {
     hwnd: HWND,
     dpi: f32,
+    config: AppConfig,
+    last_monitor_rect: (i32, i32, i32, i32),
+    startup_at: Instant,
+    last_mem_trim: Instant,
     state: IslandState,
     renderer: Renderer,
     media: MediaWorker,
@@ -182,28 +198,61 @@ impl AppData {
         self.needs_render = true;
     }
 
-    fn position_top_center(&self) {
-        let scale = self.dpi / 96.0;
-        let px_w = (CANVAS_W * scale).round() as i32;
-        let px_h = (CANVAS_H * scale).round() as i32;
-
+    fn position_top_center(&mut self, force: bool) {
         unsafe {
-            let monitor = MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY);
+            let monitor = match self.config.monitor_mode {
+                MonitorMode::Primary => {
+                    MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY)
+                }
+                MonitorMode::FollowCursor => {
+                    let mut cur = POINT::default();
+                    let _ = GetCursorPos(&mut cur);
+                    MonitorFromPoint(cur, MONITOR_DEFAULTTONEAREST)
+                }
+            };
             let mut info = MONITORINFO {
                 cbSize: std::mem::size_of::<MONITORINFO>() as u32,
                 ..Default::default()
             };
-            if GetMonitorInfoW(monitor, &mut info).as_bool() {
-                let rc = info.rcMonitor;
-                let x = rc.left + (rc.right - rc.left - px_w) / 2;
-                let y = rc.top;
+            if !GetMonitorInfoW(monitor, &mut info).as_bool() {
+                return;
+            }
+            let rc = info.rcMonitor;
+            let key = (rc.left, rc.top, rc.right, rc.bottom);
+            if !force && key == self.last_monitor_rect {
+                return;
+            }
+            self.last_monitor_rect = key;
+
+            let scale = self.dpi / 96.0;
+            let px_w = (CANVAS_W * scale).round() as i32;
+            let px_h = (CANVAS_H * scale).round() as i32;
+            let x = rc.left + (rc.right - rc.left - px_w) / 2;
+            let y = rc.top;
+            let _ = SetWindowPos(
+                self.hwnd,
+                None,
+                x,
+                y,
+                px_w,
+                px_h,
+                SWP_NOZORDER | SWP_NOACTIVATE,
+            );
+            let placed_dpi = GetDpiForWindow(self.hwnd).max(96) as f32;
+            if (placed_dpi - self.dpi).abs() >= 0.5 {
+                self.dpi = placed_dpi;
+                let _ = self.renderer.resize_for_dpi(placed_dpi);
+                let scale2 = self.dpi / 96.0;
+                let px_w2 = (CANVAS_W * scale2).round() as i32;
+                let px_h2 = (CANVAS_H * scale2).round() as i32;
+                let x2 = rc.left + (rc.right - rc.left - px_w2) / 2;
                 let _ = SetWindowPos(
                     self.hwnd,
                     None,
-                    x,
+                    x2,
                     y,
-                    px_w,
-                    px_h,
+                    px_w2,
+                    px_h2,
                     SWP_NOZORDER | SWP_NOACTIVATE,
                 );
             }
@@ -250,6 +299,41 @@ impl AppData {
             }
             HitAction::NextNotification => {
                 self.state.select_next_notification();
+            }
+            HitAction::CopyOtp => {
+                if let Some(code) = self
+                    .state
+                    .selected_notification()
+                    .and_then(|n| n.otp_code.clone())
+                    && copy_text_to_clipboard(&code)
+                {
+                    self.state.mark_otp_copied(now);
+                }
+            }
+            HitAction::OpenNotificationApp => {
+                if let Some(notif) = self.state.selected_notification().cloned() {
+                    let target = notif
+                        .source_hwnd
+                        .map(|h| HWND(h as _))
+                        .filter(|h| !h.0.is_null() && unsafe { IsWindow(Some(*h)).as_bool() })
+                        .or_else(|| find_window_for_app(notif.app.kind));
+                    if let Some(hwnd) = target {
+                        bring_window_to_front(hwnd);
+                    }
+                    if let Some(removed) = self.state.dismiss_selected_notification(now)
+                        && !removed.is_demo
+                        && !removed.is_flash_alert
+                    {
+                        let _ = self.notifs.tx_cmd.send(NotifCommand::Dismiss(removed.id));
+                    }
+                    self.state.collapse_immediately(now);
+                }
+            }
+            HitAction::ToggleMute => {
+                if let Some((vol, muted)) = toggle_master_mute() {
+                    self.state.system.volume_percent = vol;
+                    self.state.system.muted = muted;
+                }
             }
             HitAction::OpenNotificationSettings => {
                 open_windows_uri(self.hwnd, w!("ms-settings:notifications"));
@@ -357,6 +441,8 @@ impl AppData {
                 body: adapted.body,
                 tag: adapted.tag,
                 priority: adapted.priority,
+                otp_code: adapted.otp_code,
+                source_hwnd: Some(target_hwnd.0 as isize),
                 time_label,
                 app_logo: None,
                 logo_id: 0,
@@ -455,6 +541,46 @@ impl AppData {
             };
             let _ = AppendMenuW(menu, media_flags, MENU_MEDIA_TRACK, w!("追踪媒体播放"));
 
+            let follow_flags = if self.config.monitor_mode == MonitorMode::FollowCursor {
+                MF_STRING | MF_CHECKED
+            } else {
+                MF_STRING | MF_UNCHECKED
+            };
+            let _ = AppendMenuW(menu, follow_flags, MENU_FOLLOW_CURSOR, w!("跟随鼠标所在屏幕"));
+
+            let quiet_flags = if self.state.quiet_mode {
+                MF_STRING | MF_CHECKED
+            } else {
+                MF_STRING | MF_UNCHECKED
+            };
+            let _ = AppendMenuW(menu, quiet_flags, MENU_QUIET_MODE, w!("静默模式（仅亮光点）"));
+
+            let autostart_on = is_autostart_enabled();
+            let autostart_flags = if autostart_on {
+                MF_STRING | MF_CHECKED
+            } else {
+                MF_STRING | MF_UNCHECKED
+            };
+            let _ = AppendMenuW(menu, autostart_flags, MENU_AUTOSTART, w!("开机自动启动"));
+
+            if let Ok(theme_menu) = CreatePopupMenu() {
+                for (idx, theme) in AccentTheme::ALL.iter().enumerate() {
+                    let flags = if self.state.accent == *theme {
+                        MF_STRING | MF_CHECKED
+                    } else {
+                        MF_STRING | MF_UNCHECKED
+                    };
+                    let label = HSTRING::from(theme.label());
+                    let _ = AppendMenuW(theme_menu, flags, MENU_ACCENT_BASE + idx, &label);
+                }
+                let _ = AppendMenuW(
+                    menu,
+                    MF_POPUP,
+                    theme_menu.0 as usize,
+                    w!("强调色主题"),
+                );
+            }
+
             let update_label = match &self.state.update_state {
                 UpdateState::Available(info) => format!("立即更新到 {}", info.version),
                 UpdateState::Downloading(ver) => format!("正在下载更新 {ver}…"),
@@ -505,11 +631,33 @@ impl AppData {
                 }
                 MENU_AUTO_HIDE_FS => {
                     self.state.auto_hide_fullscreen = !self.state.auto_hide_fullscreen;
+                    self.config.auto_hide_fullscreen = self.state.auto_hide_fullscreen;
+                    self.config.save();
                     self.mark_dirty(now);
                 }
                 MENU_MEDIA_TRACK => {
                     self.state.media_tracking_enabled = !self.state.media_tracking_enabled;
+                    self.config.media_tracking_enabled = self.state.media_tracking_enabled;
+                    self.config.save();
                     self.mark_dirty(now);
+                }
+                MENU_FOLLOW_CURSOR => {
+                    self.config.monitor_mode = match self.config.monitor_mode {
+                        MonitorMode::Primary => MonitorMode::FollowCursor,
+                        MonitorMode::FollowCursor => MonitorMode::Primary,
+                    };
+                    self.config.save();
+                    self.position_top_center(true);
+                    self.mark_dirty(now);
+                }
+                MENU_QUIET_MODE => {
+                    self.state.quiet_mode = !self.state.quiet_mode;
+                    self.config.quiet_mode = self.state.quiet_mode;
+                    self.config.save();
+                    self.mark_dirty(now);
+                }
+                MENU_AUTOSTART => {
+                    let _ = set_autostart_enabled(!is_autostart_enabled());
                 }
                 MENU_CHECK_UPDATE => {
                     match self.state.update_state.clone() {
@@ -529,6 +677,13 @@ impl AppData {
                 }
                 MENU_EXIT => {
                     let _ = DestroyWindow(self.hwnd);
+                }
+                other if (MENU_ACCENT_BASE..MENU_ACCENT_BASE + AccentTheme::ALL.len()).contains(&other) => {
+                    let idx = other - MENU_ACCENT_BASE;
+                    self.state.accent = AccentTheme::ALL[idx];
+                    self.config.accent = self.state.accent;
+                    self.config.save();
+                    self.mark_dirty(now);
                 }
                 _ => {}
             }
@@ -568,9 +723,14 @@ pub fn run() -> Result<()> {
             None,
         )?;
 
+        let config = AppConfig::load();
         let dpi = GetDpiForWindow(hwnd).max(96) as f32;
         let renderer = Renderer::new(hwnd, dpi)?;
         let mut state = IslandState::new();
+        state.accent = config.accent;
+        state.auto_hide_fullscreen = config.auto_hide_fullscreen;
+        state.media_tracking_enabled = config.media_tracking_enabled;
+        state.quiet_mode = config.quiet_mode;
         state.system = query_system_snapshot();
         let now = Instant::now();
         state.sync_targets(now);
@@ -584,6 +744,10 @@ pub fn run() -> Result<()> {
         let app = Box::new(AppData {
             hwnd,
             dpi,
+            config,
+            last_monitor_rect: (0, 0, 0, 0),
+            startup_at: now,
+            last_mem_trim: now,
             state,
             renderer,
             media,
@@ -605,17 +769,12 @@ pub fn run() -> Result<()> {
         let app_ptr = Box::into_raw(app);
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, app_ptr as isize);
 
-        (*app_ptr).position_top_center();
-        // Ensure swapchain matches DPI after window is placed on primary monitor.
-        let placed_dpi = GetDpiForWindow(hwnd).max(96) as f32;
-        if (placed_dpi - (*app_ptr).dpi).abs() >= 0.5 {
-            (*app_ptr).dpi = placed_dpi;
-            let _ = (*app_ptr).renderer.resize_for_dpi(placed_dpi);
-        }
+        (*app_ptr).position_top_center(true);
 
         add_tray_icon(hwnd);
         let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
         let _ = SetTimer(Some(hwnd), TIMER_SYSTEM_ID, 2000, None);
+        let _ = SetTimer(Some(hwnd), TIMER_AUDIO_ID, 250, None);
 
         // VSync-paced frame loop via DXGI frame latency waitable object.
         // Sleeps completely (0% CPU) when settled and idle.
@@ -653,10 +812,21 @@ pub fn run() -> Result<()> {
             // Always poll outside clicks when expanded/banner is visible so clicking anywhere collapses snappily.
             app_ref.check_outside_click_collapse(now);
 
+            // Trim cold startup pages once settled in idle orb state to keep resident RAM ultra-low.
+            if !app_ref.needs_render
+                && app_ref.state.current_view(now) == IslandView::IdleCompact
+                && app_ref.startup_at.elapsed() >= Duration::from_secs(5)
+                && app_ref.last_mem_trim.elapsed() >= Duration::from_secs(30)
+            {
+                app_ref.last_mem_trim = now;
+                trim_idle_working_set();
+            }
+
             let animating = app_ref.needs_render || app_ref.state.needs_animation(now);
             let open_needs_click_poll = app_ref.state.hovered
                 || app_ref.state.pinned_expanded
-                || app_ref.state.has_active_banner(now);
+                || app_ref.state.has_active_banner(now)
+                || app_ref.state.has_active_hud(now);
             let idle_wakeup = if !animating {
                 if open_needs_click_poll {
                     Some(Duration::from_millis(16))
@@ -842,21 +1012,88 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             app.handle_click(action, now);
             LRESULT(0)
         }
+        WM_MOUSEWHEEL => {
+            let delta = ((wparam.0 >> 16) & 0xFFFF) as i16;
+            let step = if delta > 0 { 4 } else { -4 };
+            let now = Instant::now();
+            if let Some((vol, muted)) = adjust_master_volume(step) {
+                app.state.system.volume_percent = vol;
+                app.state.system.muted = muted;
+                if !app.state.hovered && !app.state.pinned_expanded {
+                    app.state.show_hud(
+                        HudKind::Volume { percent: vol, muted },
+                        Duration::from_millis(1600),
+                        now,
+                    );
+                }
+                app.mark_dirty(now);
+            }
+            LRESULT(0)
+        }
+        WM_POWERBROADCAST => {
+            if wparam.0 as u32 == PBT_APMPOWERSTATUSCHANGE {
+                let (battery_percent, charging) = query_battery();
+                let prev_charging = app.state.system.charging;
+                app.state.system.battery_percent = battery_percent;
+                app.state.system.charging = charging;
+                let now = Instant::now();
+                if charging != prev_charging {
+                    app.state.show_hud(
+                        HudKind::Power {
+                            charging,
+                            battery_percent,
+                        },
+                        Duration::from_millis(2200),
+                        now,
+                    );
+                }
+                app.mark_dirty(now);
+            }
+            LRESULT(1)
+        }
         WM_RBUTTONUP => {
             app.show_tray_menu();
             LRESULT(0)
         }
         WM_TIMER => {
+            let now = Instant::now();
             if wparam.0 == TIMER_SYSTEM_ID {
                 let prev_fs = app.state.system.fullscreen_active;
-                let prev_vol = app.state.system.volume_percent;
                 let prev_bat = app.state.system.battery_percent;
+                let prev_chg = app.state.system.charging;
+                let prev_mic = app.state.system.mic_active;
+                let prev_cam = app.state.system.cam_active;
                 app.state.system = query_system_snapshot();
                 if prev_fs != app.state.system.fullscreen_active
-                    || prev_vol != app.state.system.volume_percent
                     || prev_bat != app.state.system.battery_percent
+                    || prev_chg != app.state.system.charging
+                    || prev_mic != app.state.system.mic_active
+                    || prev_cam != app.state.system.cam_active
                 {
-                    app.mark_dirty(Instant::now());
+                    app.mark_dirty(now);
+                }
+                if app.config.monitor_mode == MonitorMode::FollowCursor
+                    && !app.state.hovered
+                    && !app.state.pinned_expanded
+                    && !app.state.has_active_banner(now)
+                    && !app.state.has_active_hud(now)
+                {
+                    app.position_top_center(false);
+                }
+            } else if wparam.0 == TIMER_AUDIO_ID
+                && let Some((vol, muted)) = query_master_volume()
+            {
+                if vol != app.state.system.volume_percent || muted != app.state.system.muted {
+                    app.state.system.volume_percent = vol;
+                    app.state.system.muted = muted;
+                    if !app.state.hovered && !app.state.pinned_expanded {
+                        app.state.show_hud(
+                            HudKind::Volume { percent: vol, muted },
+                            Duration::from_millis(1600),
+                            now,
+                        );
+                    }
+                    app.mark_dirty(now);
                 }
             }
             LRESULT(0)
@@ -889,12 +1126,12 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             let new_dpi = (wparam.0 & 0xFFFF) as f32;
             app.dpi = new_dpi.max(96.0);
             let _ = app.renderer.resize_for_dpi(app.dpi);
-            app.position_top_center();
+            app.position_top_center(true);
             app.mark_dirty(Instant::now());
             LRESULT(0)
         }
         WM_DISPLAYCHANGE => {
-            app.position_top_center();
+            app.position_top_center(true);
             app.mark_dirty(Instant::now());
             LRESULT(0)
         }
@@ -905,6 +1142,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                     app.shell_hook_registered = false;
                 }
                 let _ = KillTimer(Some(hwnd), TIMER_SYSTEM_ID);
+                let _ = KillTimer(Some(hwnd), TIMER_AUDIO_ID);
                 PostQuitMessage(0);
             }
             LRESULT(0)
@@ -922,6 +1160,65 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             }
             unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
         }
+    }
+}
+
+fn find_window_for_app(kind: AppKind) -> Option<HWND> {
+    let targets = app_process_names(kind);
+    if targets.is_empty() {
+        return None;
+    }
+
+    struct SearchCtx<'a> {
+        targets: &'a [&'static str],
+        best: Option<HWND>,
+        best_score: i32,
+    }
+
+    unsafe extern "system" fn enum_cb(hwnd: HWND, lparam: LPARAM) -> BOOL {
+        let ctx = unsafe { &mut *(lparam.0 as *mut SearchCtx<'_>) };
+        let Some(exe) = process_exe_name_for_hwnd(hwnd) else {
+            return BOOL(1);
+        };
+        let exe_l = exe.to_lowercase();
+        if !ctx.targets.contains(&exe_l.as_str()) {
+            return BOOL(1);
+        }
+        let visible = unsafe { IsWindowVisible(hwnd).as_bool() };
+        let has_title = !window_title_for_hwnd(hwnd).is_empty();
+        let score = (if visible { 10 } else { 0 }) + (if has_title { 5 } else { 0 });
+        if score > ctx.best_score {
+            ctx.best_score = score;
+            ctx.best = Some(hwnd);
+        }
+        BOOL(1)
+    }
+
+    let mut ctx = SearchCtx {
+        targets,
+        best: None,
+        best_score: -1,
+    };
+    unsafe {
+        let _ = EnumWindows(Some(enum_cb), LPARAM(&mut ctx as *mut SearchCtx<'_> as isize));
+    }
+    ctx.best
+}
+
+fn bring_window_to_front(hwnd: HWND) {
+    unsafe {
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(hwnd, Some(&mut pid));
+        if pid != 0 {
+            let _ = AllowSetForegroundWindow(pid);
+        }
+        if IsIconic(hwnd).as_bool() {
+            let _ = ShowWindow(hwnd, SW_RESTORE);
+        } else if !IsWindowVisible(hwnd).as_bool() {
+            let _ = ShowWindow(hwnd, SW_SHOW);
+        }
+        let _ = BringWindowToTop(hwnd);
+        let _ = SetForegroundWindow(hwnd);
     }
 }
 

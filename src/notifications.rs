@@ -486,6 +486,8 @@ fn build_notification_item(
         body: adapted.body,
         tag: adapted.tag,
         priority: adapted.priority,
+        otp_code: adapted.otp_code,
+        source_hwnd: None,
         time_label,
         app_logo,
         logo_id,

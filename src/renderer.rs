@@ -10,20 +10,23 @@ use std::time::Instant;
 use windows::Foundation::Numerics::{Matrix3x2, Vector2};
 use windows::Win32::Foundation::{HANDLE, HWND};
 use windows::Win32::Graphics::Direct2D::Common::{
-    D2D_RECT_F, D2D_SIZE_U, D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F, D2D1_COMPOSITE_MODE_SOURCE_OVER,
+    D2D_RECT_F, D2D_SIZE_F, D2D_SIZE_U, D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F,
+    D2D1_COMPOSITE_MODE_SOURCE_OVER, D2D1_FIGURE_BEGIN_HOLLOW, D2D1_FIGURE_END_OPEN,
     D2D1_PIXEL_FORMAT,
 };
 use windows::Win32::Graphics::Direct2D::{
-    CLSID_D2D1Shadow, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_BITMAP_OPTIONS_CANNOT_DRAW,
-    D2D1_BITMAP_OPTIONS_TARGET, D2D1_BITMAP_PROPERTIES1, D2D1_CREATION_PROPERTIES,
-    D2D1_DEBUG_LEVEL_NONE, D2D1_DEVICE_CONTEXT_OPTIONS_NONE, D2D1_DRAW_TEXT_OPTIONS_CLIP,
+    CLSID_D2D1Shadow, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_ARC_SEGMENT, D2D1_ARC_SIZE_LARGE,
+    D2D1_ARC_SIZE_SMALL, D2D1_BITMAP_OPTIONS_CANNOT_DRAW, D2D1_BITMAP_OPTIONS_TARGET,
+    D2D1_BITMAP_PROPERTIES1, D2D1_CAP_STYLE_ROUND, D2D1_CREATION_PROPERTIES, D2D1_DEBUG_LEVEL_NONE,
+    D2D1_DEVICE_CONTEXT_OPTIONS_NONE, D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_ELLIPSE,
     D2D1_INTERPOLATION_MODE_LINEAR, D2D1_LAYER_OPTIONS1_NONE, D2D1_LAYER_PARAMETERS1,
     D2D1_PROPERTY_TYPE_FLOAT, D2D1_PROPERTY_TYPE_INT32, D2D1_PROPERTY_TYPE_VECTOR4,
     D2D1_ROUNDED_RECT, D2D1_SHADOW_OPTIMIZATION_QUALITY, D2D1_SHADOW_PROP_BLUR_STANDARD_DEVIATION,
-    D2D1_SHADOW_PROP_COLOR, D2D1_SHADOW_PROP_OPTIMIZATION, D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE,
+    D2D1_SHADOW_PROP_COLOR, D2D1_SHADOW_PROP_OPTIMIZATION, D2D1_STROKE_STYLE_PROPERTIES,
+    D2D1_SWEEP_DIRECTION_CLOCKWISE, D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE,
     D2D1_THREADING_MODE_SINGLE_THREADED, D2D1CreateDevice, ID2D1Bitmap1, ID2D1Device,
     ID2D1DeviceContext, ID2D1Effect, ID2D1Factory, ID2D1Geometry, ID2D1Image,
-    ID2D1SolidColorBrush,
+    ID2D1SolidColorBrush, ID2D1StrokeStyle,
 };
 use windows::Win32::Graphics::Direct3D::{D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP};
 use windows::Win32::Graphics::Direct3D11::{
@@ -53,9 +56,9 @@ use windows::core::{HSTRING, Interface, Result, w};
 
 use crate::apps::{AppKind, AppProfile, NotificationPriority};
 use crate::media::decode_image_bytes_to_pbgra;
-use crate::spring::{CANVAS_H, CANVAS_W, Rect, expanded_buttons};
+use crate::spring::{CANVAS_H, CANVAS_W, Rect, banner_otp_button, expanded_buttons};
 use crate::state::{
-    BotMood, IslandState, IslandView, NotificationAccessStatus, RgbaImage, truncate_chars,
+    BotMood, HudKind, IslandState, IslandView, NotificationAccessStatus, RgbaImage, truncate_chars,
 };
 use crate::system::local_time_strings;
 use crate::updater::UpdateState;
@@ -104,10 +107,12 @@ struct Brushes {
     white: ID2D1SolidColorBrush,
     muted: ID2D1SolidColorBrush,
     subtle: ID2D1SolidColorBrush,
-    surface: ID2D1SolidColorBrush,
+    bento_card: ID2D1SolidColorBrush,
+    bento_border: ID2D1SolidColorBrush,
     accent_red: ID2D1SolidColorBrush,
     accent_green: ID2D1SolidColorBrush,
     accent_yellow: ID2D1SolidColorBrush,
+    accent_orange: ID2D1SolidColorBrush,
     accent_pink: ID2D1SolidColorBrush,
     brand_dynamic: ID2D1SolidColorBrush,
     dark_ink: ID2D1SolidColorBrush,
@@ -124,10 +129,12 @@ impl Brushes {
                 white: ctx.CreateSolidColorBrush(&rgba(1.0, 1.0, 1.0, 1.0), None)?,
                 muted: ctx.CreateSolidColorBrush(&rgba(1.0, 1.0, 1.0, 0.68), None)?,
                 subtle: ctx.CreateSolidColorBrush(&rgba(1.0, 1.0, 1.0, 0.14), None)?,
-                surface: ctx.CreateSolidColorBrush(&rgba(1.0, 1.0, 1.0, 0.12), None)?,
+                bento_card: ctx.CreateSolidColorBrush(&hex(0x17171C, 1.0), None)?,
+                bento_border: ctx.CreateSolidColorBrush(&rgba(1.0, 1.0, 1.0, 0.07), None)?,
                 accent_red: ctx.CreateSolidColorBrush(&hex(0xFF453A, 1.0), None)?,
                 accent_green: ctx.CreateSolidColorBrush(&hex(0x30D158, 1.0), None)?,
                 accent_yellow: ctx.CreateSolidColorBrush(&hex(0xFFD60A, 1.0), None)?,
+                accent_orange: ctx.CreateSolidColorBrush(&hex(0xFF9F0A, 1.0), None)?,
                 accent_pink: ctx.CreateSolidColorBrush(&hex(0xF472B6, 1.0), None)?,
                 brand_dynamic: ctx.CreateSolidColorBrush(&hex(0x0A84FF, 1.0), None)?,
                 dark_ink: ctx.CreateSolidColorBrush(&hex(0x0D1117, 1.0), None)?,
@@ -143,6 +150,7 @@ pub struct Renderer {
     _d2d_device: ID2D1Device,
     d2d_factory: ID2D1Factory,
     d2d_ctx: ID2D1DeviceContext,
+    round_stroke: Option<ID2D1StrokeStyle>,
     shadow_effect: Option<ID2D1Effect>,
     swap_chain: IDXGISwapChain1,
     frame_waitable: HANDLE,
@@ -159,6 +167,7 @@ pub struct Renderer {
     fmt_small_center: IDWriteTextFormat,
     fmt_small_right: IDWriteTextFormat,
     fmt_clock: IDWriteTextFormat,
+    fmt_otp: IDWriteTextFormat,
 
     target_bmp: Option<ID2D1Bitmap1>,
     thumb_id: u64,
@@ -253,14 +262,31 @@ impl Renderer {
             let fmt_small_right = make_format(&dwrite, 11.0, DWRITE_FONT_WEIGHT_MEDIUM)?;
             fmt_small_right.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_TRAILING)?;
             let fmt_clock = make_format(&dwrite, 22.0, DWRITE_FONT_WEIGHT_SEMI_BOLD)?;
+            let fmt_otp = make_format_family(
+                &dwrite,
+                w!("Consolas"),
+                15.5,
+                DWRITE_FONT_WEIGHT_SEMI_BOLD,
+            )
+            .unwrap_or_else(|_| fmt_title.clone());
 
-            let builtin_icons = load_builtin_icons(&d2d_ctx);
+            let round_stroke = d2d_factory
+                .CreateStrokeStyle(
+                    &D2D1_STROKE_STYLE_PROPERTIES {
+                        startCap: D2D1_CAP_STYLE_ROUND,
+                        endCap: D2D1_CAP_STYLE_ROUND,
+                        ..Default::default()
+                    },
+                    None,
+                )
+                .ok();
 
             let mut renderer = Self {
                 _d3d_device: d3d_device,
                 _d2d_device: d2d_device,
                 d2d_factory,
                 d2d_ctx,
+                round_stroke,
                 shadow_effect,
                 swap_chain,
                 frame_waitable,
@@ -276,10 +302,12 @@ impl Renderer {
                 fmt_small_center,
                 fmt_small_right,
                 fmt_clock,
+                fmt_otp,
                 target_bmp: None,
                 thumb_id: 0,
                 thumb_bmp: None,
-                builtin_icons,
+                // Lazy-load built-in icons only when an app's notification actually arrives.
+                builtin_icons: HashMap::new(),
                 dynamic_logos: HashMap::new(),
                 dpi,
             };
@@ -388,10 +416,26 @@ impl Renderer {
         }
     }
 
+    fn ensure_builtin_icon(&mut self, kind: AppKind) {
+        if self.builtin_icons.contains_key(&kind) {
+            return;
+        }
+        let Some(bytes) = builtin_icon_bytes(kind) else {
+            return;
+        };
+        if let Some(img) = decode_image_bytes_to_pbgra(bytes)
+            && let Some(bmp) = unsafe { create_d2d_bitmap(&self.d2d_ctx, &img) }
+        {
+            self.builtin_icons.insert(kind, bmp);
+        }
+    }
+
     pub fn render(&mut self, state: &IslandState, now: Instant) -> Result<()> {
         let thumb_img = state.media.thumbnail.as_ref();
         self.sync_thumbnail(state.media.thumbnail_id, thumb_img);
         if let Some(notif) = state.selected_notification() {
+            // Decode built-in & dynamic logos BEFORE BeginDraw().
+            self.ensure_builtin_icon(notif.app.kind);
             self.cache_notif_logo(notif.logo_id, notif.app_logo.as_ref());
         }
 
@@ -410,7 +454,7 @@ impl Renderer {
             IslandView::IdleCompact | IslandView::MediaCompact => {
                 (1.0 - expand_t * 1.4).clamp(0.0, 1.0) * opacity
             }
-            IslandView::NotificationBanner => opacity,
+            IslandView::HudBanner | IslandView::NotificationBanner => opacity,
             IslandView::ExpandedMedia
             | IslandView::ExpandedNotification
             | IslandView::ExpandedStatus => ((expand_t - 0.18) / 0.65).clamp(0.0, 1.0) * opacity,
@@ -473,14 +517,17 @@ impl Renderer {
                         IslandView::MediaCompact => {
                             self.draw_media_compact(state, pill, content_alpha)
                         }
+                        IslandView::HudBanner => {
+                            self.draw_hud_banner(state, pill, content_alpha, now)
+                        }
                         IslandView::NotificationBanner => {
-                            self.draw_notification_banner(state, pill, content_alpha)
+                            self.draw_notification_banner(state, pill, content_alpha, now)
                         }
                         IslandView::ExpandedMedia => {
                             self.draw_expanded_media(state, pill, content_alpha)
                         }
                         IslandView::ExpandedNotification => {
-                            self.draw_expanded_notification(state, pill, content_alpha)
+                            self.draw_expanded_notification(state, pill, content_alpha, now)
                         }
                         IslandView::ExpandedStatus => {
                             self.draw_expanded_status(state, pill, content_alpha)
@@ -743,6 +790,11 @@ impl Renderer {
                     BotMood::Calm if state.system.charging => 0x6EE7B7,
                     BotMood::Calm => 0xE8F4FF,
                 };
+                let halo_tint = match state.mood {
+                    BotMood::Sleepy => 0x94A3B8,
+                    BotMood::Calm if state.system.charging => 0x30D158,
+                    BotMood::Calm => state.accent.rgb(),
+                };
                 self.draw_grok_bot_face(
                     cx,
                     cy,
@@ -750,9 +802,31 @@ impl Renderer {
                     state.gaze_x.value,
                     state.gaze_y.value,
                     eye_tint,
-                    eye_tint,
+                    halo_tint,
                     opacity * (0.92 + 0.08 * breath),
                     state.system.charging,
+                );
+            }
+
+            // Apple-style subtle privacy indicator dot inside top-right rim when mic/camera is active.
+            if state.system.cam_active || state.system.mic_active {
+                let dot_brush = if state.system.cam_active {
+                    self.brushes.accent_green.SetOpacity(0.95 * opacity);
+                    &self.brushes.accent_green
+                } else {
+                    self.brushes.accent_orange.SetOpacity(0.95 * opacity);
+                    &self.brushes.accent_orange
+                };
+                let dx = pill.right - 10.0;
+                let dy = pill.top + 10.0;
+                let dr = 2.6;
+                self.d2d_ctx.FillRoundedRectangle(
+                    &D2D1_ROUNDED_RECT {
+                        rect: to_d2d_rect(Rect::from_xywh(dx - dr, dy - dr, dr * 2.0, dr * 2.0)),
+                        radiusX: dr,
+                        radiusY: dr,
+                    },
+                    dot_brush,
                 );
             }
         }
@@ -790,9 +864,140 @@ impl Renderer {
         }
     }
 
-    /// Scheme A: Apple-style ultra-slim streamlined capsule notification banner.
-    /// Zero boxy tag chips, zero protruding number balls, zero outer wireframe lines.
-    unsafe fn draw_notification_banner(&self, state: &IslandState, pill: Rect, opacity: f32) {
+    /// Refract-style fat solid pill HUD for volume / mute / power status changes.
+    unsafe fn draw_hud_banner(&self, state: &IslandState, pill: Rect, opacity: f32, _now: Instant) {
+        unsafe {
+            let Some((kind, _)) = state.hud else {
+                return;
+            };
+            let cy = (pill.top + pill.bottom) * 0.5;
+            match kind {
+                HudKind::Volume { percent, muted } => {
+                    self.brushes.white.SetOpacity(0.92 * opacity);
+                    self.brushes.muted.SetOpacity(0.75 * opacity);
+                    self.brushes.bento_card.SetOpacity(opacity);
+
+                    let icon_brush = if muted {
+                        &self.brushes.muted
+                    } else {
+                        &self.brushes.white
+                    };
+                    self.draw_speaker_icon(pill.left + 22.0, cy, muted, icon_brush);
+
+                    let bar_left = pill.left + 40.0;
+                    let bar_w = (pill.width() - 96.0).max(60.0);
+                    let bar_h = 10.0;
+                    let bar_rect = Rect::from_xywh(bar_left, cy - bar_h * 0.5, bar_w, bar_h);
+                    self.d2d_ctx.FillRoundedRectangle(
+                        &D2D1_ROUNDED_RECT {
+                            rect: to_d2d_rect(bar_rect),
+                            radiusX: bar_h * 0.5,
+                            radiusY: bar_h * 0.5,
+                        },
+                        &self.brushes.bento_card,
+                    );
+                    if !muted && percent > 0 {
+                        let fill_w = (bar_w * (percent as f32 / 100.0)).max(bar_h);
+                        self.brushes
+                            .brand_dynamic
+                            .SetColor(&hex(state.accent.rgb(), 1.0));
+                        self.brushes.brand_dynamic.SetOpacity(0.95 * opacity);
+                        self.d2d_ctx.FillRoundedRectangle(
+                            &D2D1_ROUNDED_RECT {
+                                rect: to_d2d_rect(Rect::from_xywh(
+                                    bar_left,
+                                    cy - bar_h * 0.5,
+                                    fill_w,
+                                    bar_h,
+                                )),
+                                radiusX: bar_h * 0.5,
+                                radiusY: bar_h * 0.5,
+                            },
+                            &self.brushes.brand_dynamic,
+                        );
+                    }
+
+                    let label = if muted {
+                        "静音".to_string()
+                    } else {
+                        format!("{percent}%")
+                    };
+                    self.draw_text(
+                        &label,
+                        &self.fmt_small_right,
+                        Rect::from_xywh(pill.right - 52.0, cy - 10.0, 36.0, 20.0),
+                        &self.brushes.white,
+                    );
+                }
+                HudKind::Power {
+                    charging,
+                    battery_percent,
+                } => {
+                    self.brushes.white.SetOpacity(0.95 * opacity);
+                    self.brushes.accent_green.SetOpacity(opacity);
+                    self.brushes.accent_orange.SetOpacity(opacity);
+                    self.brushes.subtle.SetOpacity(0.55 * opacity);
+                    let dot_brush = if charging {
+                        &self.brushes.accent_green
+                    } else {
+                        &self.brushes.accent_orange
+                    };
+                    let dot_r = 4.0;
+                    self.d2d_ctx.FillRoundedRectangle(
+                        &D2D1_ROUNDED_RECT {
+                            rect: to_d2d_rect(Rect::from_xywh(
+                                pill.left + 18.0,
+                                cy - dot_r,
+                                dot_r * 2.0,
+                                dot_r * 2.0,
+                            )),
+                            radiusX: dot_r,
+                            radiusY: dot_r,
+                        },
+                        dot_brush,
+                    );
+                    let text = if charging {
+                        "已接通电源"
+                    } else {
+                        "已切换电池供电"
+                    };
+                    self.draw_text(
+                        text,
+                        &self.fmt_title,
+                        Rect::from_xywh(pill.left + 34.0, cy - 10.0, 140.0, 20.0),
+                        &self.brushes.white,
+                    );
+                    if let Some(pct) = battery_percent {
+                        self.draw_ring(
+                            pill.right - 26.0,
+                            cy,
+                            9.5,
+                            2.5,
+                            pct as f32 / 100.0,
+                            &self.brushes.subtle,
+                            dot_brush,
+                        );
+                        self.draw_text(
+                            &format!("{pct}%"),
+                            &self.fmt_small_right,
+                            Rect::from_xywh(pill.right - 78.0, cy - 10.0, 38.0, 20.0),
+                            dot_brush,
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    /// Scheme A: Apple-style ultra-slim streamlined capsule notification banner,
+    /// with Refract-inspired OTP auto-extraction & one-click copy pill.
+    unsafe fn draw_notification_banner(
+        &self,
+        state: &IslandState,
+        pill: Rect,
+        opacity: f32,
+        now: Instant,
+    ) {
         unsafe {
             let Some(notif) = state.selected_notification() else {
                 return;
@@ -811,6 +1016,29 @@ impl Renderer {
             self.brushes.muted.SetOpacity(0.66 * opacity);
 
             let text_left = icon_rect.right + 11.0;
+
+            if let Some(code) = &notif.otp_code {
+                let copy_btn = banner_otp_button(pill);
+                let text_w = (copy_btn.left - 8.0 - text_left).max(60.0);
+                let spaced = space_otp_digits(code);
+                self.draw_text(
+                    &spaced,
+                    &self.fmt_otp,
+                    Rect::from_xywh(text_left, pill.top + 6.5, text_w, 20.0),
+                    &self.brushes.white,
+                );
+                let sub = format!("{} · 验证码", notif.app.display_name);
+                self.brushes.muted.SetOpacity(0.64 * opacity);
+                self.draw_text(
+                    &truncate_chars(&sub, 18),
+                    &self.fmt_subtitle,
+                    Rect::from_xywh(text_left, pill.top + 27.0, text_w, 16.0),
+                    &self.brushes.muted,
+                );
+                self.draw_otp_copy_button(copy_btn, state.is_otp_copied(now), state.accent.rgb(), opacity);
+                return;
+            }
+
             let right_pad = if state.notifications.len() > 1 { 26.0 } else { 18.0 };
             let text_w = (pill.right - right_pad - text_left).max(60.0);
 
@@ -869,29 +1097,48 @@ impl Renderer {
         }
     }
 
+    /// Refract-style matte Bento media card with tasteful dominant album ambient tint
+    /// and a crisp solid white play/pause button.
     unsafe fn draw_expanded_media(&self, state: &IslandState, pill: Rect, opacity: f32) {
         unsafe {
             let btns = expanded_buttons(pill);
-            let art_rect = Rect::from_xywh(pill.left + 18.0, pill.top + 18.0, 52.0, 52.0);
-            self.draw_album_art(art_rect, 12.0, opacity);
+            let glow_rgb = state.media.dominant_rgb.unwrap_or_else(|| state.accent.rgb());
+
+            // Matte Bento header card softly tinted by dominant album color.
+            let card_rect = Rect::from_xywh(pill.left + 12.0, pill.top + 12.0, pill.width() - 24.0, 62.0);
+            let card_rr = D2D1_ROUNDED_RECT {
+                rect: to_d2d_rect(card_rect),
+                radiusX: 16.0,
+                radiusY: 16.0,
+            };
+            self.brushes.bento_card.SetOpacity(0.95 * opacity);
+            self.d2d_ctx.FillRoundedRectangle(&card_rr, &self.brushes.bento_card);
+            self.brushes.brand_dynamic.SetColor(&hex(glow_rgb, 0.16));
+            self.brushes.brand_dynamic.SetOpacity(opacity);
+            self.d2d_ctx.FillRoundedRectangle(&card_rr, &self.brushes.brand_dynamic);
+            self.brushes.bento_border.SetOpacity(opacity);
+            self.d2d_ctx
+                .DrawRoundedRectangle(&card_rr, &self.brushes.bento_border, 0.8, None);
+
+            let art_rect = Rect::from_xywh(card_rect.left + 8.0, card_rect.top + 8.0, 46.0, 46.0);
+            self.draw_album_art(art_rect, 10.0, opacity);
 
             self.brushes.white.SetOpacity(opacity);
             self.brushes.muted.SetOpacity(opacity);
             self.brushes.subtle.SetOpacity(opacity);
-            self.brushes.surface.SetOpacity(opacity);
 
-            let text_left = art_rect.right + 14.0;
-            let text_w = (pill.right - 66.0 - text_left).max(60.0);
+            let text_left = art_rect.right + 12.0;
+            let text_w = (card_rect.right - 52.0 - text_left).max(60.0);
             self.draw_text(
                 &truncate_chars(&state.media.title, 16),
                 &self.fmt_title,
-                Rect::from_xywh(text_left, pill.top + 21.0, text_w, 22.0),
+                Rect::from_xywh(text_left, card_rect.top + 11.0, text_w, 21.0),
                 &self.brushes.white,
             );
             self.draw_text(
                 &truncate_chars(&state.media.artist, 20),
                 &self.fmt_subtitle,
-                Rect::from_xywh(text_left, pill.top + 43.0, text_w, 18.0),
+                Rect::from_xywh(text_left, card_rect.top + 32.0, text_w, 18.0),
                 &self.brushes.muted,
             );
 
@@ -913,8 +1160,8 @@ impl Renderer {
                 );
             } else {
                 self.draw_equalizer(
-                    pill.right - 42.0,
-                    pill.top + 38.0,
+                    card_rect.right - 34.0,
+                    (card_rect.top + card_rect.bottom) * 0.5,
                     state.eq_phase,
                     state.media.playing,
                     opacity,
@@ -923,7 +1170,7 @@ impl Renderer {
 
             // Progress track.
             let bar_rect =
-                Rect::from_xywh(pill.left + 18.0, pill.top + 80.0, pill.width() - 36.0, 4.0);
+                Rect::from_xywh(pill.left + 18.0, pill.top + 81.0, pill.width() - 36.0, 4.0);
             self.d2d_ctx.FillRoundedRectangle(
                 &D2D1_ROUNDED_RECT {
                     rect: to_d2d_rect(bar_rect),
@@ -936,7 +1183,7 @@ impl Renderer {
                 let fill_w = (bar_rect.width() * progress.clamp(0.0, 1.0)).max(4.0);
                 let fill_rect =
                     Rect::from_xywh(bar_rect.left, bar_rect.top, fill_w, bar_rect.height());
-                self.brushes.white.SetOpacity(0.9 * opacity);
+                self.brushes.white.SetOpacity(0.92 * opacity);
                 self.d2d_ctx.FillRoundedRectangle(
                     &D2D1_ROUNDED_RECT {
                         rect: to_d2d_rect(fill_rect),
@@ -947,29 +1194,44 @@ impl Renderer {
                 );
             }
 
-            // Crisp vector transport buttons.
+            // Solid white circular Play/Pause pill with dark ink icon (Refract-inspired).
+            let play_cx = (btns.play_pause.left + btns.play_pause.right) * 0.5;
+            let play_cy = (btns.play_pause.top + btns.play_pause.bottom) * 0.5;
+            let play_r = 15.0;
+            self.brushes.white.SetOpacity(opacity);
+            self.brushes.dark_ink.SetOpacity(opacity);
             self.d2d_ctx.FillRoundedRectangle(
                 &D2D1_ROUNDED_RECT {
-                    rect: to_d2d_rect(btns.play_pause),
-                    radiusX: 12.0,
-                    radiusY: 12.0,
+                    rect: to_d2d_rect(Rect::from_xywh(
+                        play_cx - play_r,
+                        play_cy - play_r,
+                        play_r * 2.0,
+                        play_r * 2.0,
+                    )),
+                    radiusX: play_r,
+                    radiusY: play_r,
                 },
-                &self.brushes.surface,
+                &self.brushes.white,
             );
-            self.brushes.white.SetOpacity(opacity);
             self.brushes.muted.SetOpacity(opacity);
             self.draw_skip_icon(btns.prev, false, &self.brushes.muted);
             if state.media.playing {
-                self.draw_pause_icon(btns.play_pause, &self.brushes.white);
+                self.draw_pause_icon(btns.play_pause, &self.brushes.dark_ink);
             } else {
-                self.draw_play_icon(btns.play_pause, &self.brushes.white);
+                self.draw_play_icon(btns.play_pause, &self.brushes.dark_ink);
             }
             self.draw_skip_icon(btns.next, true, &self.brushes.muted);
         }
     }
 
-    /// Scheme A: Minimalist frameless expanded notification card with subtle vector controls & iOS page dots.
-    unsafe fn draw_expanded_notification(&self, state: &IslandState, pill: Rect, opacity: f32) {
+    /// Scheme A: Minimalist frameless expanded notification card with OTP Bento strip & iOS page dots.
+    unsafe fn draw_expanded_notification(
+        &self,
+        state: &IslandState,
+        pill: Rect,
+        opacity: f32,
+        now: Instant,
+    ) {
         unsafe {
             let btns = expanded_buttons(pill);
             let Some(notif) = state.selected_notification() else {
@@ -987,7 +1249,7 @@ impl Renderer {
             let total = state.notifications.len();
             let header = match &notif.tag {
                 Some(tag) => format!("{} · {} · {}", notif.app.display_name, tag, notif.time_label),
-                None => format!("{} · {}", notif.app.display_name, notif.time_label),
+                None => format!("{} · {} · 点击打开", notif.app.display_name, notif.time_label),
             };
             let header_w = if total > 1 {
                 pill.width() - 108.0
@@ -1006,7 +1268,7 @@ impl Renderer {
             );
             self.brushes.muted.SetOpacity(0.58 * opacity);
             self.draw_text(
-                &truncate_chars(&header, 24),
+                &truncate_chars(&header, 26),
                 &self.fmt_small,
                 Rect::from_xywh(pill.left + 28.0, pill.top + 12.0, header_w, 22.0),
                 &self.brushes.muted,
@@ -1019,25 +1281,60 @@ impl Renderer {
             }
             self.draw_close_icon(btns.dismiss, &self.brushes.muted);
 
-            // Clean icon + spacious typography.
-            let badge_rect = Rect::from_xywh(pill.left + 18.0, pill.top + 41.0, 38.0, 38.0);
-            self.draw_app_badge(&notif.app, notif.logo_id, badge_rect, opacity);
+            if let Some(code) = &notif.otp_code {
+                // Refract-inspired dark matte Bento OTP strip with big tabular digits + Copy button.
+                let strip = Rect::from_xywh(pill.left + 16.0, pill.top + 42.0, pill.width() - 32.0, 48.0);
+                let strip_rr = D2D1_ROUNDED_RECT {
+                    rect: to_d2d_rect(strip),
+                    radiusX: 14.0,
+                    radiusY: 14.0,
+                };
+                self.brushes.bento_card.SetOpacity(opacity);
+                self.d2d_ctx.FillRoundedRectangle(&strip_rr, &self.brushes.bento_card);
+                self.brushes.bento_border.SetOpacity(opacity);
+                self.d2d_ctx
+                    .DrawRoundedRectangle(&strip_rr, &self.brushes.bento_border, 0.8, None);
 
-            let text_left = badge_rect.right + 12.0;
-            let text_w = (pill.right - 20.0 - text_left).max(80.0);
-            self.draw_text(
-                &truncate_chars(&notif.title, 22),
-                &self.fmt_title,
-                Rect::from_xywh(text_left, pill.top + 39.0, text_w, 21.0),
-                &self.brushes.white,
-            );
-            self.brushes.muted.SetOpacity(0.68 * opacity);
-            self.draw_text(
-                &truncate_chars(&notif.body, 54),
-                &self.fmt_body_wrap,
-                Rect::from_xywh(text_left, pill.top + 61.0, text_w, 34.0),
-                &self.brushes.muted,
-            );
+                let badge_rect = Rect::from_xywh(strip.left + 10.0, strip.top + 10.0, 28.0, 28.0);
+                self.draw_app_badge(&notif.app, notif.logo_id, badge_rect, opacity);
+
+                self.brushes.white.SetOpacity(0.98 * opacity);
+                self.draw_text(
+                    &space_otp_digits(code),
+                    &self.fmt_otp,
+                    Rect::from_xywh(badge_rect.right + 12.0, strip.top + 12.0, strip.width() - 122.0, 24.0),
+                    &self.brushes.white,
+                );
+                self.draw_otp_copy_button(btns.otp_copy, state.is_otp_copied(now), state.accent.rgb(), opacity);
+
+                self.brushes.muted.SetOpacity(0.62 * opacity);
+                self.draw_text(
+                    &truncate_chars(&notif.body, 32),
+                    &self.fmt_subtitle,
+                    Rect::from_xywh(pill.left + 18.0, strip.bottom + 7.0, pill.width() - 36.0, 18.0),
+                    &self.brushes.muted,
+                );
+            } else {
+                // Clean icon + spacious typography.
+                let badge_rect = Rect::from_xywh(pill.left + 18.0, pill.top + 41.0, 38.0, 38.0);
+                self.draw_app_badge(&notif.app, notif.logo_id, badge_rect, opacity);
+
+                let text_left = badge_rect.right + 12.0;
+                let text_w = (pill.right - 20.0 - text_left).max(80.0);
+                self.draw_text(
+                    &truncate_chars(&notif.title, 22),
+                    &self.fmt_title,
+                    Rect::from_xywh(text_left, pill.top + 39.0, text_w, 21.0),
+                    &self.brushes.white,
+                );
+                self.brushes.muted.SetOpacity(0.68 * opacity);
+                self.draw_text(
+                    &truncate_chars(&notif.body, 54),
+                    &self.fmt_body_wrap,
+                    Rect::from_xywh(text_left, pill.top + 61.0, text_w, 34.0),
+                    &self.brushes.muted,
+                );
+            }
 
             // Minimal iOS-style page dots + subtle chevrons when multiple messages exist.
             if total > 1 {
@@ -1095,76 +1392,206 @@ impl Renderer {
         }
     }
 
+    /// Refract-style dark matte Bento status dashboard with circular battery ring,
+    /// fat solid volume pill (click mute / scroll adjust), and privacy status badge.
     unsafe fn draw_expanded_status(&self, state: &IslandState, pill: Rect, opacity: f32) {
         unsafe {
+            let btns = expanded_buttons(pill);
             let (time, date) = local_time_strings();
             self.brushes.white.SetOpacity(opacity);
-            self.brushes.muted.SetOpacity(opacity);
+            self.brushes.muted.SetOpacity(0.68 * opacity);
             self.brushes.accent_green.SetOpacity(opacity);
             self.brushes.accent_yellow.SetOpacity(0.95 * opacity);
-            self.brushes.subtle.SetOpacity(0.65 * opacity);
+            self.brushes.accent_orange.SetOpacity(opacity);
+            self.brushes.subtle.SetOpacity(0.55 * opacity);
+            self.brushes.bento_card.SetOpacity(opacity);
+            self.brushes.bento_border.SetOpacity(opacity);
 
+            // Top bar: bold time + date on left.
             self.draw_text(
                 &time,
                 &self.fmt_clock,
-                Rect::from_xywh(pill.left + 22.0, pill.top + 16.0, 130.0, 32.0),
+                Rect::from_xywh(pill.left + 18.0, pill.top + 11.0, 96.0, 28.0),
                 &self.brushes.white,
             );
             self.draw_text(
                 &date,
                 &self.fmt_subtitle,
-                Rect::from_xywh(pill.left + 22.0, pill.top + 48.0, 140.0, 18.0),
+                Rect::from_xywh(pill.left + 106.0, pill.top + 18.0, 120.0, 20.0),
                 &self.brushes.muted,
             );
 
-            let right_w = 150.0;
-            let right_x = pill.right - right_w - 22.0;
-            let bat_text = match state.system.battery_percent {
-                Some(pct) if state.system.charging => format!("充电中 · {pct}%"),
-                Some(pct) => format!("电量 · {pct}%"),
-                None => "电源直连".to_string(),
-            };
-            self.draw_text(
-                &bat_text,
-                &self.fmt_small_right,
-                Rect::from_xywh(right_x, pill.top + 22.0, right_w, 18.0),
-                if state.system.charging {
-                    &self.brushes.accent_green
+            // Top-right: active privacy indicator pill or subtle accent version badge.
+            if state.system.cam_active || state.system.mic_active {
+                let (label, brush) = if state.system.cam_active {
+                    ("摄像头使用中", &self.brushes.accent_green)
                 } else {
-                    &self.brushes.muted
-                },
+                    ("麦克风使用中", &self.brushes.accent_orange)
+                };
+                self.d2d_ctx.FillRoundedRectangle(
+                    &D2D1_ROUNDED_RECT {
+                        rect: to_d2d_rect(Rect::from_xywh(pill.right - 102.0, pill.top + 23.0, 6.0, 6.0)),
+                        radiusX: 3.0,
+                        radiusY: 3.0,
+                    },
+                    brush,
+                );
+                self.draw_text(
+                    label,
+                    &self.fmt_small_right,
+                    Rect::from_xywh(pill.right - 94.0, pill.top + 17.0, 76.0, 18.0),
+                    brush,
+                );
+            } else {
+                self.brushes
+                    .brand_dynamic
+                    .SetColor(&hex(state.accent.rgb(), 1.0));
+                self.brushes.brand_dynamic.SetOpacity(opacity);
+                self.d2d_ctx.FillRoundedRectangle(
+                    &D2D1_ROUNDED_RECT {
+                        rect: to_d2d_rect(Rect::from_xywh(pill.right - 66.0, pill.top + 23.5, 5.0, 5.0)),
+                        radiusX: 2.5,
+                        radiusY: 2.5,
+                    },
+                    &self.brushes.brand_dynamic,
+                );
+                self.draw_text(
+                    &format!("v{}", crate::updater::CURRENT_VERSION),
+                    &self.fmt_small_right,
+                    Rect::from_xywh(pill.right - 58.0, pill.top + 17.0, 40.0, 18.0),
+                    &self.brushes.muted,
+                );
+            }
+
+            // Middle row: Two side-by-side dark matte Bento cards.
+            let tile_w = (pill.width() - 44.0) * 0.5;
+            let bat_tile = Rect::from_xywh(pill.left + 18.0, pill.top + 52.0, tile_w, 44.0);
+            let vol_tile = btns.status_volume;
+
+            for tile in [bat_tile, vol_tile] {
+                let rr = D2D1_ROUNDED_RECT {
+                    rect: to_d2d_rect(tile),
+                    radiusX: 13.0,
+                    radiusY: 13.0,
+                };
+                self.d2d_ctx.FillRoundedRectangle(&rr, &self.brushes.bento_card);
+                self.d2d_ctx
+                    .DrawRoundedRectangle(&rr, &self.brushes.bento_border, 0.8, None);
+            }
+
+            // Left Bento tile: Battery / Power circular ring.
+            let ring_cx = bat_tile.left + 23.0;
+            let ring_cy = (bat_tile.top + bat_tile.bottom) * 0.5;
+            let (bat_pct_f, bat_label, bat_sub, bat_brush) = match state.system.battery_percent {
+                Some(pct) if state.system.charging => (
+                    pct as f32 / 100.0,
+                    format!("{pct}%"),
+                    "充电中",
+                    &self.brushes.accent_green,
+                ),
+                Some(pct) => (
+                    pct as f32 / 100.0,
+                    format!("{pct}%"),
+                    "电池供电",
+                    if pct <= 20 {
+                        &self.brushes.accent_red
+                    } else {
+                        &self.brushes.accent_green
+                    },
+                ),
+                None => (1.0, "电源直连".to_string(), "AC 供电", &self.brushes.accent_green),
+            };
+            self.draw_ring(
+                ring_cx,
+                ring_cy,
+                11.0,
+                2.8,
+                bat_pct_f,
+                &self.brushes.subtle,
+                bat_brush,
+            );
+            self.brushes.white.SetOpacity(0.95 * opacity);
+            self.draw_text(
+                &bat_label,
+                &self.fmt_title,
+                Rect::from_xywh(bat_tile.left + 44.0, bat_tile.top + 6.0, bat_tile.width() - 52.0, 18.0),
+                &self.brushes.white,
+            );
+            self.brushes.muted.SetOpacity(0.58 * opacity);
+            self.draw_text(
+                bat_sub,
+                &self.fmt_small,
+                Rect::from_xywh(bat_tile.left + 44.0, bat_tile.top + 23.0, bat_tile.width() - 52.0, 15.0),
+                &self.brushes.muted,
             );
 
+            // Right Bento tile: Speaker + Refract fat solid pill volume bar (click mute / scroll wheel).
+            let vol_cy = (vol_tile.top + vol_tile.bottom) * 0.5;
+            self.draw_speaker_icon(
+                vol_tile.left + 17.0,
+                vol_cy,
+                state.system.muted,
+                if state.system.muted {
+                    &self.brushes.muted
+                } else {
+                    &self.brushes.white
+                },
+            );
             let vol_text = if state.system.muted {
-                "已静音".to_string()
+                "静音".to_string()
             } else {
-                format!("音量 · {}%", state.system.volume_percent)
+                format!("{}%", state.system.volume_percent)
             };
             self.draw_text(
                 &vol_text,
                 &self.fmt_small_right,
-                Rect::from_xywh(right_x, pill.top + 44.0, right_w, 18.0),
+                Rect::from_xywh(vol_tile.right - 46.0, vol_tile.top + 6.0, 36.0, 16.0),
                 &self.brushes.white,
             );
+            self.brushes.muted.SetOpacity(0.55 * opacity);
+            self.draw_text(
+                "滚轮调节",
+                &self.fmt_small,
+                Rect::from_xywh(vol_tile.left + 32.0, vol_tile.top + 6.0, 62.0, 16.0),
+                &self.brushes.muted,
+            );
 
+            let vbar_left = vol_tile.left + 32.0;
+            let vbar_w = (vol_tile.width() - 42.0).max(48.0);
+            let vbar_h = 8.0;
+            let vbar_y = vol_tile.bottom - 15.0;
+            self.brushes.subtle.SetOpacity(0.55 * opacity);
             self.d2d_ctx.FillRoundedRectangle(
                 &D2D1_ROUNDED_RECT {
-                    rect: to_d2d_rect(Rect::from_xywh(
-                        pill.left + 22.0,
-                        pill.top + 74.0,
-                        pill.width() - 44.0,
-                        1.0,
-                    )),
-                    radiusX: 0.5,
-                    radiusY: 0.5,
+                    rect: to_d2d_rect(Rect::from_xywh(vbar_left, vbar_y, vbar_w, vbar_h)),
+                    radiusX: vbar_h * 0.5,
+                    radiusY: vbar_h * 0.5,
                 },
                 &self.brushes.subtle,
             );
+            if !state.system.muted && state.system.volume_percent > 0 {
+                let fill_w = (vbar_w * (state.system.volume_percent as f32 / 100.0)).max(vbar_h);
+                self.brushes
+                    .brand_dynamic
+                    .SetColor(&hex(state.accent.rgb(), 1.0));
+                self.brushes.brand_dynamic.SetOpacity(0.95 * opacity);
+                self.d2d_ctx.FillRoundedRectangle(
+                    &D2D1_ROUNDED_RECT {
+                        rect: to_d2d_rect(Rect::from_xywh(vbar_left, vbar_y, fill_w, vbar_h)),
+                        radiusX: vbar_h * 0.5,
+                        radiusY: vbar_h * 0.5,
+                    },
+                    &self.brushes.brand_dynamic,
+                );
+            }
 
+            // Bottom quiet footer row.
             let (footer_text, footer_brush): (String, &ID2D1SolidColorBrush) =
                 match &state.update_state {
                     UpdateState::Available(info) => {
-                        self.brushes.brand_dynamic.SetColor(&hex(0x38BDF8, 1.0));
+                        self.brushes
+                            .brand_dynamic
+                            .SetColor(&hex(state.accent.rgb(), 1.0));
                         self.brushes.brand_dynamic.SetOpacity(opacity);
                         (
                             format!("发现新版本 {} · 点击立即更新", info.version),
@@ -1172,7 +1599,9 @@ impl Renderer {
                         )
                     }
                     UpdateState::Downloading(ver) => {
-                        self.brushes.brand_dynamic.SetColor(&hex(0x38BDF8, 1.0));
+                        self.brushes
+                            .brand_dynamic
+                            .SetColor(&hex(state.accent.rgb(), 1.0));
                         self.brushes.brand_dynamic.SetOpacity(opacity);
                         (format!("正在下载更新 {ver}…"), &self.brushes.brand_dynamic)
                     }
@@ -1185,7 +1614,9 @@ impl Renderer {
                         (format!("检查更新失败：{err}"), &self.brushes.accent_yellow)
                     }
                     UpdateState::Idle => {
-                        if state.notif_status == NotificationAccessStatus::Active {
+                        if state.quiet_mode {
+                            ("暂无新消息 · 静默模式已开启".to_string(), &self.brushes.muted)
+                        } else if state.notif_status == NotificationAccessStatus::Active {
                             ("暂无新消息 · 通知监听中".to_string(), &self.brushes.accent_green)
                         } else {
                             let status_brush = match state.notif_status {
@@ -1205,9 +1636,166 @@ impl Renderer {
             self.draw_text(
                 &footer_text,
                 &self.fmt_small,
-                Rect::from_xywh(pill.left + 22.0, pill.top + 81.0, pill.width() - 44.0, 20.0),
+                btns.status_footer,
                 footer_brush,
             );
+        }
+    }
+
+    unsafe fn draw_otp_copy_button(
+        &self,
+        rect: Rect,
+        copied: bool,
+        accent_rgb: u32,
+        opacity: f32,
+    ) {
+        unsafe {
+            let rr = D2D1_ROUNDED_RECT {
+                rect: to_d2d_rect(rect),
+                radiusX: rect.height() * 0.5,
+                radiusY: rect.height() * 0.5,
+            };
+            if copied {
+                self.brushes.accent_green.SetOpacity(0.95 * opacity);
+                self.d2d_ctx.FillRoundedRectangle(&rr, &self.brushes.accent_green);
+                self.brushes.dark_ink.SetOpacity(opacity);
+                self.draw_text("已复制", &self.fmt_small_center, rect, &self.brushes.dark_ink);
+            } else {
+                self.brushes.brand_dynamic.SetColor(&hex(accent_rgb, 1.0));
+                self.brushes.brand_dynamic.SetOpacity(0.95 * opacity);
+                self.d2d_ctx.FillRoundedRectangle(&rr, &self.brushes.brand_dynamic);
+                self.brushes.dark_ink.SetOpacity(opacity);
+                self.draw_text("复制", &self.fmt_small_center, rect, &self.brushes.dark_ink);
+            }
+        }
+    }
+
+    unsafe fn draw_ring(
+        &self,
+        cx: f32,
+        cy: f32,
+        radius: f32,
+        stroke_w: f32,
+        progress: f32,
+        track_brush: &ID2D1SolidColorBrush,
+        fill_brush: &ID2D1SolidColorBrush,
+    ) {
+        unsafe {
+            let ellipse = D2D1_ELLIPSE {
+                point: Vector2 { x: cx, y: cy },
+                radiusX: radius,
+                radiusY: radius,
+            };
+            self.d2d_ctx
+                .DrawEllipse(&ellipse, track_brush, stroke_w, None);
+
+            let p = progress.clamp(0.0, 1.0);
+            if p >= 0.995 {
+                self.d2d_ctx
+                    .DrawEllipse(&ellipse, fill_brush, stroke_w, None);
+                return;
+            }
+            if p <= 0.01 {
+                return;
+            }
+
+            let start_angle = -std::f32::consts::FRAC_PI_2;
+            let end_angle = start_angle + p * std::f32::consts::TAU;
+            let sx = cx + radius * start_angle.cos();
+            let sy = cy + radius * start_angle.sin();
+            let ex = cx + radius * end_angle.cos();
+            let ey = cy + radius * end_angle.sin();
+
+            if let Ok(path) = self.d2d_factory.CreatePathGeometry()
+                && let Ok(sink) = path.Open()
+            {
+                sink.BeginFigure(Vector2 { x: sx, y: sy }, D2D1_FIGURE_BEGIN_HOLLOW);
+                sink.AddArc(&D2D1_ARC_SEGMENT {
+                    point: Vector2 { x: ex, y: ey },
+                    size: D2D_SIZE_F {
+                        width: radius,
+                        height: radius,
+                    },
+                    rotationAngle: 0.0,
+                    sweepDirection: D2D1_SWEEP_DIRECTION_CLOCKWISE,
+                    arcSize: if p > 0.5 {
+                        D2D1_ARC_SIZE_LARGE
+                    } else {
+                        D2D1_ARC_SIZE_SMALL
+                    },
+                });
+                sink.EndFigure(D2D1_FIGURE_END_OPEN);
+                if sink.Close().is_ok() {
+                    self.d2d_ctx
+                        .DrawGeometry(&path, fill_brush, stroke_w, self.round_stroke.as_ref());
+                }
+            }
+        }
+    }
+
+    unsafe fn draw_speaker_icon(
+        &self,
+        cx: f32,
+        cy: f32,
+        muted: bool,
+        brush: &ID2D1SolidColorBrush,
+    ) {
+        unsafe {
+            // Speaker cone body.
+            self.d2d_ctx.FillRoundedRectangle(
+                &D2D1_ROUNDED_RECT {
+                    rect: to_d2d_rect(Rect::from_xywh(cx - 5.5, cy - 2.6, 4.0, 5.2)),
+                    radiusX: 1.0,
+                    radiusY: 1.0,
+                },
+                brush,
+            );
+            if let Ok(path) = self.d2d_factory.CreatePathGeometry()
+                && let Ok(sink) = path.Open()
+            {
+                sink.BeginFigure(
+                    Vector2 { x: cx - 3.0, y: cy - 2.6 },
+                    windows::Win32::Graphics::Direct2D::Common::D2D1_FIGURE_BEGIN_FILLED,
+                );
+                sink.AddLine(Vector2 { x: cx + 1.2, y: cy - 5.6 });
+                sink.AddLine(Vector2 { x: cx + 1.2, y: cy + 5.6 });
+                sink.AddLine(Vector2 { x: cx - 3.0, y: cy + 2.6 });
+                sink.EndFigure(windows::Win32::Graphics::Direct2D::Common::D2D1_FIGURE_END_CLOSED);
+                if sink.Close().is_ok() {
+                    self.d2d_ctx.FillGeometry(&path, brush, None);
+                }
+            }
+            if muted {
+                self.d2d_ctx.DrawLine(
+                    Vector2 { x: cx + 3.0, y: cy - 2.4 },
+                    Vector2 { x: cx + 6.8, y: cy + 2.4 },
+                    brush,
+                    1.5,
+                    None,
+                );
+                self.d2d_ctx.DrawLine(
+                    Vector2 { x: cx + 6.8, y: cy - 2.4 },
+                    Vector2 { x: cx + 3.0, y: cy + 2.4 },
+                    brush,
+                    1.5,
+                    None,
+                );
+            } else {
+                self.d2d_ctx.DrawLine(
+                    Vector2 { x: cx + 3.6, y: cy - 2.5 },
+                    Vector2 { x: cx + 3.6, y: cy + 2.5 },
+                    brush,
+                    1.4,
+                    None,
+                );
+                self.d2d_ctx.DrawLine(
+                    Vector2 { x: cx + 6.2, y: cy - 4.2 },
+                    Vector2 { x: cx + 6.2, y: cy + 4.2 },
+                    brush,
+                    1.4,
+                    None,
+                );
+            }
         }
     }
 
@@ -1690,6 +2278,49 @@ impl Renderer {
                         }
                     }
                 }
+                AppKind::Phone => {
+                    // Crisp flat smartphone silhouette.
+                    self.d2d_ctx.FillRoundedRectangle(
+                        &D2D1_ROUNDED_RECT {
+                            rect: to_d2d_rect(Rect::from_xywh(
+                                cx - s * 0.19,
+                                cy - s * 0.28,
+                                s * 0.38,
+                                s * 0.56,
+                            )),
+                            radiusX: s * 0.08,
+                            radiusY: s * 0.08,
+                        },
+                        &self.brushes.white,
+                    );
+                    self.brushes.dark_ink.SetOpacity(0.85 * opacity);
+                    self.d2d_ctx.FillRoundedRectangle(
+                        &D2D1_ROUNDED_RECT {
+                            rect: to_d2d_rect(Rect::from_xywh(
+                                cx - s * 0.13,
+                                cy - s * 0.19,
+                                s * 0.26,
+                                s * 0.35,
+                            )),
+                            radiusX: s * 0.03,
+                            radiusY: s * 0.03,
+                        },
+                        &self.brushes.dark_ink,
+                    );
+                    self.d2d_ctx.FillRoundedRectangle(
+                        &D2D1_ROUNDED_RECT {
+                            rect: to_d2d_rect(Rect::from_xywh(
+                                cx - s * 0.05,
+                                cy + s * 0.20,
+                                s * 0.10,
+                                s * 0.03,
+                            )),
+                            radiusX: 1.0,
+                            radiusY: 1.0,
+                        },
+                        &self.brushes.dark_ink,
+                    );
+                }
                 AppKind::System => {
                     self.draw_bell_icon(cx, cy, &self.brushes.white);
                 }
@@ -1775,32 +2406,36 @@ unsafe fn create_d2d_bitmap(ctx: &ID2D1DeviceContext, img: &RgbaImage) -> Option
     }
 }
 
-unsafe fn load_builtin_icons(ctx: &ID2D1DeviceContext) -> HashMap<AppKind, ID2D1Bitmap1> {
-    let mut map = HashMap::new();
-    for (kind, bytes) in [
-        (AppKind::WeChat, ICON_WECHAT),
-        (AppKind::QQ, ICON_QQ),
-        (AppKind::Orca, ICON_ORCA),
-        (AppKind::Feishu, ICON_FEISHU),
-        (AppKind::DingTalk, ICON_DINGTALK),
-        (AppKind::Telegram, ICON_TELEGRAM),
-        (AppKind::Discord, ICON_DISCORD),
-        (AppKind::Slack, ICON_SLACK),
-        (AppKind::Teams, ICON_TEAMS),
-        (AppKind::Codex, ICON_CODEX),
-        (AppKind::VsCode, ICON_VSCODE),
-        (AppKind::Browser, ICON_BROWSER),
-        (AppKind::Steam, ICON_STEAM),
-        (AppKind::Mail, ICON_MAIL),
-        (AppKind::System, ICON_SYSTEM),
-    ] {
-        if let Some(img) = decode_image_bytes_to_pbgra(bytes)
-            && let Some(bmp) = unsafe { create_d2d_bitmap(ctx, &img) }
-        {
-            map.insert(kind, bmp);
-        }
+fn builtin_icon_bytes(kind: AppKind) -> Option<&'static [u8]> {
+    match kind {
+        AppKind::WeChat => Some(ICON_WECHAT),
+        AppKind::QQ => Some(ICON_QQ),
+        AppKind::Orca => Some(ICON_ORCA),
+        AppKind::Feishu => Some(ICON_FEISHU),
+        AppKind::DingTalk => Some(ICON_DINGTALK),
+        AppKind::Telegram => Some(ICON_TELEGRAM),
+        AppKind::Discord => Some(ICON_DISCORD),
+        AppKind::Slack => Some(ICON_SLACK),
+        AppKind::Teams => Some(ICON_TEAMS),
+        AppKind::Codex => Some(ICON_CODEX),
+        AppKind::VsCode => Some(ICON_VSCODE),
+        AppKind::Browser => Some(ICON_BROWSER),
+        AppKind::Steam => Some(ICON_STEAM),
+        AppKind::Mail => Some(ICON_MAIL),
+        AppKind::System => Some(ICON_SYSTEM),
+        AppKind::Phone | AppKind::Generic => None,
     }
-    map
+}
+
+fn space_otp_digits(code: &str) -> String {
+    let mut out = String::with_capacity(code.len() * 2);
+    for (i, ch) in code.chars().enumerate() {
+        if i > 0 {
+            out.push(' ');
+        }
+        out.push(ch);
+    }
+    out
 }
 
 unsafe fn create_d3d_device() -> Result<ID3D11Device> {
@@ -1847,9 +2482,18 @@ unsafe fn make_format(
     size: f32,
     weight: windows::Win32::Graphics::DirectWrite::DWRITE_FONT_WEIGHT,
 ) -> Result<IDWriteTextFormat> {
+    unsafe { make_format_family(dwrite, w!("Microsoft YaHei UI"), size, weight) }
+}
+
+unsafe fn make_format_family(
+    dwrite: &IDWriteFactory,
+    family: windows::core::PCWSTR,
+    size: f32,
+    weight: windows::Win32::Graphics::DirectWrite::DWRITE_FONT_WEIGHT,
+) -> Result<IDWriteTextFormat> {
     unsafe {
         let fmt = dwrite.CreateTextFormat(
-            w!("Microsoft YaHei UI"),
+            family,
             None,
             weight,
             DWRITE_FONT_STYLE_NORMAL,
@@ -1965,6 +2609,8 @@ mod tests {
                         body: adapted.body,
                         tag: adapted.tag,
                         priority: adapted.priority,
+                        otp_code: adapted.otp_code,
+                        source_hwnd: None,
                         time_label: "01:23".to_string(),
                         app_logo: None,
                         logo_id: 0,
@@ -2141,17 +2787,24 @@ mod tests {
             settle(&mut renderer, &mut state, &mut now, 120);
             save_frame(&renderer, &out_dir.join("01-orb.bgra"));
 
-            // 2. WeChat notification banner
-            let wx = adapt_notification("微信", "WeChat", "设计交流群", "[3条] 小陈: 这版扁平风灵动岛太干净了！");
+            // 2. Phone Link OTP auto-extract & one-click copy banner (Refract-inspired!)
+            let otp = adapt_notification(
+                "手机连接",
+                "Microsoft.YourPhone_8wekyb3d8bbwe!App",
+                "银行验证",
+                "您的动态验证码为 482913，5分钟内有效",
+            );
             state.push_notification(
                 NotificationItem {
                     id: 1,
-                    app: wx.app,
-                    title: wx.title,
-                    body: wx.body,
-                    tag: wx.tag,
-                    priority: wx.priority,
-                    time_label: "01:28".to_string(),
+                    app: otp.app,
+                    title: otp.title,
+                    body: otp.body,
+                    tag: otp.tag,
+                    priority: otp.priority,
+                    otp_code: otp.otp_code,
+                    source_hwnd: None,
+                    time_label: "02:55".to_string(),
                     app_logo: None,
                     logo_id: 0,
                     is_demo: false,
@@ -2162,29 +2815,21 @@ mod tests {
             settle(&mut renderer, &mut state, &mut now, 100);
             save_frame(&renderer, &out_dir.join("02-wechat.bgra"));
 
-            // 3. QQ notification banner
-            let qq = adapt_notification("QQ", "QQ", "老张", "[图片] 晚点一起开黑吗？");
-            state.push_notification(
-                NotificationItem {
-                    id: 2,
-                    app: qq.app,
-                    title: qq.title,
-                    body: qq.body,
-                    tag: qq.tag,
-                    priority: qq.priority,
-                    time_label: "01:28".to_string(),
-                    app_logo: None,
-                    logo_id: 0,
-                    is_demo: false,
-                    is_flash_alert: false,
+            // 3. Volume HUD capsule (Refract fat solid pill slider!)
+            state.show_hud(
+                HudKind::Volume {
+                    percent: 72,
+                    muted: false,
                 },
+                std::time::Duration::from_secs(5),
                 now,
             );
             settle(&mut renderer, &mut state, &mut now, 100);
             save_frame(&renderer, &out_dir.join("03-qq.bgra"));
+            state.hud = None;
 
             // 4. Orca high-priority notification banner (with sonar ripple!)
-            let orca = adapt_notification("Orca", "com.stablyai.orca", "Dynamic Island PR", "Needs you: 请确认合并发布 v0.1.0");
+            let orca = adapt_notification("Orca", "com.stablyai.orca", "Dynamic Island PR", "Needs you: 请确认合并发布 v0.3.0");
             state.push_notification(
                 NotificationItem {
                     id: 3,
@@ -2193,7 +2838,9 @@ mod tests {
                     body: orca.body,
                     tag: orca.tag,
                     priority: orca.priority,
-                    time_label: "01:29".to_string(),
+                    otp_code: None,
+                    source_hwnd: None,
+                    time_label: "02:56".to_string(),
                     app_logo: None,
                     logo_id: 0,
                     is_demo: false,
@@ -2207,7 +2854,8 @@ mod tests {
             renderer.render(&state, now).expect("render orca ripple");
             save_frame(&renderer, &out_dir.join("04-orca.bgra"));
 
-            // 4b. Unread compact round orb (STILL circular with embedded micro-badge & rim tint!)
+            // 4b. Unread compact round orb with mic privacy dot!
+            state.system.mic_active = true;
             state.banner_until = None;
             state.ripple_phase = 1.0;
             state.hovered = false;
@@ -2215,25 +2863,28 @@ mod tests {
             settle(&mut renderer, &mut state, &mut now, 120);
             save_frame(&renderer, &out_dir.join("07-orb-unread.bgra"));
 
-            // 5. Expanded multi-notification card (‹ 1 / 3 ›)
+            // 5. Expanded OTP Bento card
+            state.system.mic_active = false;
+            state.selected_notif_index = 1; // Select OTP item
             state.hovered = true;
             state.sync_targets(now);
             settle(&mut renderer, &mut state, &mut now, 100);
             save_frame(&renderer, &out_dir.join("05-expanded-notif.bgra"));
 
-            // 6. Expanded status view (clock, battery, volume, active listener)
+            // 6. Expanded status Bento dashboard (clock, battery ring, fat volume pill, active listener)
             state.clear_all_notifications(now);
             state.hovered = true;
             state.sync_targets(now);
             settle(&mut renderer, &mut state, &mut now, 100);
             save_frame(&renderer, &out_dir.join("06-expanded-status.bgra"));
 
-            // 8. Expanded media card
+            // 8. Expanded media Bento card with dominant warm ambient glow & solid white play pill
             state.media.active = true;
             state.media.playing = true;
             state.media.title = "Midnight City".to_string();
             state.media.artist = "M83 · Hurry Up, We're Dreaming".to_string();
             state.media.progress = Some(0.58);
+            state.media.dominant_rgb = Some(0xF59E0B);
             state.eq_phase = 1.2;
             state.hovered = true;
             state.sync_targets(now);
