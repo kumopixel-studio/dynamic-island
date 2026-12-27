@@ -1178,22 +1178,28 @@ impl Renderer {
                     }
                     UpdateState::Checking => ("正在检查更新…".to_string(), &self.brushes.muted),
                     UpdateState::UpToDate => (
-                        format!("已是最新版本 v{}", crate::updater::CURRENT_VERSION),
+                        format!("暂无新消息 · 已是最新 v{}", crate::updater::CURRENT_VERSION),
                         &self.brushes.accent_green,
                     ),
                     UpdateState::Failed(err) => {
                         (format!("检查更新失败：{err}"), &self.brushes.accent_yellow)
                     }
                     UpdateState::Idle => {
-                        let status_brush = match state.notif_status {
-                            NotificationAccessStatus::Active => &self.brushes.accent_green,
-                            NotificationAccessStatus::NeedsPackageIdentity
-                            | NotificationAccessStatus::PermissionDenied => {
-                                &self.brushes.accent_yellow
-                            }
-                            _ => &self.brushes.muted,
-                        };
-                        (state.notif_status.label().to_string(), status_brush)
+                        if state.notif_status == NotificationAccessStatus::Active {
+                            ("暂无新消息 · 通知监听中".to_string(), &self.brushes.accent_green)
+                        } else {
+                            let status_brush = match state.notif_status {
+                                NotificationAccessStatus::NeedsPackageIdentity
+                                | NotificationAccessStatus::PermissionDenied => {
+                                    &self.brushes.accent_yellow
+                                }
+                                _ => &self.brushes.muted,
+                            };
+                            (
+                                format!("暂无新消息 · {}", state.notif_status.label()),
+                                status_brush,
+                            )
+                        }
                     }
                 };
             self.draw_text(
@@ -1963,6 +1969,7 @@ mod tests {
                         app_logo: None,
                         logo_id: 0,
                         is_demo: false,
+                        is_flash_alert: false,
                     },
                     now,
                 );
@@ -2148,6 +2155,7 @@ mod tests {
                     app_logo: None,
                     logo_id: 0,
                     is_demo: false,
+                    is_flash_alert: false,
                 },
                 now,
             );
@@ -2168,6 +2176,7 @@ mod tests {
                     app_logo: None,
                     logo_id: 0,
                     is_demo: false,
+                    is_flash_alert: false,
                 },
                 now,
             );
@@ -2188,6 +2197,7 @@ mod tests {
                     app_logo: None,
                     logo_id: 0,
                     is_demo: false,
+                    is_flash_alert: false,
                 },
                 now,
             );

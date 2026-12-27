@@ -6,7 +6,7 @@
 
 <p align="center">
   An ultra-lightweight native <b>Dynamic Island</b> for Windows 10/11 built with <b>Rust</b> and <b><a href="https://github.com/microsoft/windows-rs">microsoft/windows-rs</a></b>.<br/>
-  Round Grok Bot orb · Cursor gaze tracking · Typing reactions · Zero WebView · Single executable.
+  Round Grok Bot orb · Cursor gaze tracking · Apple-style capsules · Zero WebView · Single executable.
 </p>
 
 <p align="center">
@@ -32,10 +32,12 @@
 - **Unified open-source flat app icons & adapters**: 15 crisp rounded flat icons built from **Remix Icon / IconPark / Material Design Icons** (Apache-2.0) covering **WeChat, QQ, Orca, Feishu, DingTalk, Telegram, Discord, Slack, Teams, Codex, VS Code, Chrome/browsers, Steam, Mail, and System** — plus automatic Windows `AppInfo::DisplayInfo::GetLogo` fetching for every other installed app.
 - **Click-through outside the pill**: Dynamic `WM_NCHITTEST` hit-testing lets clicks outside the rounded pill pass straight through to apps underneath.
 - **Media playback (SMTC)**: Live track title, artist, album art thumbnail (decoded via WIC), animated equalizer bars, playback progress bar, and Previous / Play-Pause / Next controls.
-- **System notification listener**: Supports Windows Toast notifications via `UserNotificationListener` when given a Package Identity (Sparse Package template included in [`packaging/`](./packaging/)).
-- **Status overview**: Current time, date, battery/charging status, master volume, and notification listener status.
+- **Dual-channel notification & QQ / WeChat listening**:
+  - **Channel 1 (Real-time Windows Toast)**: Subscribes to `UserNotificationListener::NotificationChanged` for near-zero-latency capture, parses both `ToastGeneric` and legacy Win32/Electron templates (`ToastText02` / `ToastImageAndText02`), and re-triggers banners on same-ID content updates.
+  - **Channel 2 (Zero-injection taskbar-flash fallback)**: Uses official Win32 `RegisterShellHookWindow` (`HSHELL_FLASH`, works even in Portable mode) to detect new messages from **QQ / QQNT / TIM / WeChat 4.x (`Weixin.exe`) / Feishu / DingTalk / Telegram / Discord / Slack / Teams / Orca** even when Windows Toast banners aren't emitted — with automatic Toast deduplication and auto-dismiss when you focus the chat window.
+- **Status overview**: Current time, date, battery/charging status, master volume, explicit "No new messages" status, and crisp 1.6s auto-collapse after cursor leaves.
 - **Fullscreen auto-hide**: Automatically slides away during fullscreen games, videos, or presentations (`SHQueryUserNotificationState`).
-- **System tray icon**: Quick toggles for expand/collapse, test notification preview, fullscreen auto-hide, media tracking, and exit.
+- **System tray icon**: Quick toggles for expand/collapse, clear all notifications, jump to Windows Notification / Do Not Disturb settings, auto-update check, fullscreen auto-hide, media tracking, and exit.
 - **Per-Monitor DPI v2 aware**.
 
 ## Architecture
@@ -60,8 +62,8 @@ src/
 
 Grab the latest release from [**GitHub Releases**](https://github.com/kumopixel-studio/dynamic-island/releases):
 
-- **`DynamicIsland-v0.2.0-x64-Setup.zip`** *(Recommended)*: Full installer with one-click `install.ps1` (installs to `%LOCALAPPDATA%\Programs\DynamicIsland`, registers the Sparse Package for all Windows notifications, and creates Desktop/Start Menu shortcuts). Includes `uninstall.ps1`.
-- **`DynamicIsland-v0.2.0-x64-portable.zip`**: Zero-install portable single executable for SMTC media controls, Grok Bot orb, system status, fullscreen auto-hide, and auto-update checks.
+- **`DynamicIsland-v0.2.1-x64-Setup.zip`** *(Recommended)*: Full installer with one-click `install.ps1` (installs to `%LOCALAPPDATA%\Programs\DynamicIsland`, registers the Sparse Package for all Windows notifications, and creates Desktop/Start Menu shortcuts). Includes `uninstall.ps1`.
+- **`DynamicIsland-v0.2.1-x64-portable.zip`**: Zero-install portable single executable for SMTC media controls, Grok Bot orb, system status, fullscreen auto-hide, and auto-update checks.
 
 > Note: Production release builds contain **no** demo/test menu items.
 
@@ -78,9 +80,9 @@ The release binary is compiled as a single stripped executable (~300 KB) in `tar
 
 ## Enabling Full Windows Toast Notification Takeover (Sparse Package)
 
-Windows requires apps calling `UserNotificationListener` to have a **Package Identity** and user consent. When run as a plain unpackaged `.exe`, Dynamic Island gracefully falls back while still providing media controls, system status, animations, and multi-message demo previews.
+Windows requires apps calling `UserNotificationListener` to have a **Package Identity** and user consent. When run as a plain unpackaged `.exe`, Dynamic Island gracefully falls back while still providing media controls, system status, animations, and taskbar-flash alerts for QQ/WeChat/IM apps.
 
-Full two-way sync is built in (real-time polling, multi-message `‹ 1 / N ›` pagination, single dismiss, clear-all, and automatic removal when dismissed in Windows Action Center). To enable real system notifications locally:
+Full two-way sync is built in (real-time `NotificationChanged` event + snapshot sync, multi-message `‹ 1 / N ›` pagination, single dismiss, clear-all, and automatic removal when dismissed in Windows Action Center). To enable real system notifications locally:
 
 1. In an **elevated (Administrator) PowerShell**, run:
    ```powershell
@@ -89,7 +91,10 @@ Full two-way sync is built in (real-time polling, multi-message `‹ 1 / N ›` 
    This compiles with `--features sparse-package` (embedding `packaging/app.msix.manifest`), creates & trusts a self-signed dev certificate, packs & signs `DynamicIsland.msix`, and registers the Sparse Package pointing at `target\release`.
    (You can also run `.\packaging\register-sparse.ps1 -PackOnly` without elevation to just pack & sign.)
 2. Launch `target\release\dynamic-island.exe` and allow notification access when prompted.
-3. **Avoid duplicate bottom-right banners:** Windows does not expose a public API to suppress other apps' native Toast popups directly. Right-click the tray icon → **打开勿扰 / 专注模式设置** and turn on Do Not Disturb / Focus (or disable only the toast banner while keeping Notification Center enabled per app) so notifications still flow into Dynamic Island.
+3. **QQ / WeChat notification tip:**
+   - For full QQ sender names & message previews, make sure system message notifications are enabled in **QQ Settings → 消息通知** and **QQ** is enabled in **Windows Settings → System → Notifications**.
+   - Even if QQ system banners are disabled — or for **WeChat 4.x (`Weixin.exe`)** which uses taskbar flashing instead of Windows Toasts — Dynamic Island automatically surfaces new message alerts via its taskbar-flash listener.
+4. **Avoid duplicate bottom-right banners:** Windows does not expose a public API to suppress other apps' native Toast popups directly. Right-click the tray icon → **打开勿扰 / 专注模式设置** and turn on Do Not Disturb / Focus (or disable only the toast banner while keeping Notification Center enabled per app) so notifications still flow into Dynamic Island.
 
 ## License
 

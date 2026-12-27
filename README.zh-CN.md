@@ -6,7 +6,7 @@
 
 <p align="center">
   基于 <b>Rust</b> 与 <b><a href="https://github.com/microsoft/windows-rs">microsoft/windows-rs</a></b> 打造的极轻量 Windows 10/11 原生灵动岛。<br/>
-  圆形 Grok Bot 伴侣 · 视线跟随鼠标 · 打字互动动效 · 无 WebView · 单文件分发。
+  圆形 Grok Bot 伴侣 · 视线跟随鼠标 · 苹果流线胶囊 · 无 WebView · 单文件分发。
 </p>
 
 <p align="center">
@@ -32,10 +32,12 @@
 - **主流应用真实扁平图标与适配**：内置基于 **Remix Icon / IconPark / Material Design Icons**（Apache-2.0 开源图标库）统一制作的 **微信、QQ、Orca、飞书、钉钉、Telegram、Discord、Slack、Teams、Codex、VS Code、浏览器、Steam、邮件、系统通知** 15 款高清圆角扁平图标；其余已安装应用自动通过 Windows `AppInfo::DisplayInfo::GetLogo` 读取真实图标。
 - **胶囊外鼠标穿透**：通过动态 `WM_NCHITTEST` 精确判断圆角胶囊范围，胶囊外的所有点击直接穿透到下方窗口。
 - **媒体控制（SMTC）**：实时读取系统媒体会话的歌名、歌手、封面缩略图（WIC 解码）、播放进度条，支持动画频谱和上一首 / 播放暂停 / 下一首控制。
-- **系统通知监听**：支持通过 `UserNotificationListener` 读取和清除 Windows Toast 通知（仓库内已提供 [`packaging/`](./packaging/) 稀疏包模板）。
-- **状态面板**：展开查看当前时间、日期、电池/充电状态、系统音量与通知监听状态。
+- **双通道系统通知与 QQ / 微信消息监听**：
+  - **通道 1（实时 Toast 监听）**：通过 `UserNotificationListener` 实时订阅 `NotificationChanged` 事件（零延迟捕获，兼容 `ToastGeneric` 与 Electron/Win32 传统模板，同 ID 内容更新自动刷新弹窗），完整获取应用图标、联系人标题与消息正文。
+  - **通道 2（任务栏闪烁无侵入兜底）**：通过官方 Win32 `RegisterShellHookWindow`（`HSHELL_FLASH`，零注入、绿色版也可用）自动感知 **QQ / QQNT / TIM / 微信 4.x（Weixin.exe）/ 飞书 / 钉钉 / Telegram / Discord / Slack / Teams / Orca** 的任务栏新消息闪烁提醒；与系统 Toast 自动去重，切回聊天窗口后自动消除。
+- **状态面板**：展开查看当前时间、日期、电池/充电状态、系统音量与通知监听状态（无消息时清晰提示「暂无新消息」，鼠标移出后 1.6 秒自动优雅收回）。
 - **全屏自动隐藏**：打游戏、看视频或演示文稿时自动向上收起隐藏（`SHQueryUserNotificationState`）。
-- **系统托盘菜单**：支持快速展开/收起、触发测试通知预览、开关全屏自动隐藏、开关媒体追踪与退出。
+- **系统托盘菜单**：支持快速展开/收起、一键清空通知、快捷跳转通知/勿扰设置、自动检查更新、开关全屏自动隐藏、开关媒体追踪与退出。
 - **Per-Monitor DPI v2 高分屏适配**。
 
 ## 目录结构
@@ -60,8 +62,8 @@ src/
 
 前往 [**GitHub Releases**](https://github.com/kumopixel-studio/dynamic-island/releases) 下载对应安装包：
 
-- **`DynamicIsland-v0.2.0-x64-Setup.zip`**（推荐）：解压后右键以 PowerShell 运行 `install.ps1`，自动安装到 `%LOCALAPPDATA%\Programs\DynamicIsland`、导入签名证书并注册 Sparse Package 以接管全部 Windows 通知，同时创建桌面与开始菜单快捷方式；卸载运行 `uninstall.ps1` 即可。
-- **`DynamicIsland-v0.2.0-x64-portable.zip`**：绿色免安装单文件版本，双击即用（支持圆形 Grok Bot 动画、媒体控制、时间/电量/音量、全屏自动隐藏与自动检查更新）。
+- **`DynamicIsland-v0.2.1-x64-Setup.zip`**（推荐）：解压后右键以 PowerShell 运行 `install.ps1`，自动安装到 `%LOCALAPPDATA%\Programs\DynamicIsland`、导入签名证书并注册 Sparse Package 以接管全部 Windows 通知，同时创建桌面与开始菜单快捷方式；卸载运行 `uninstall.ps1` 即可。
+- **`DynamicIsland-v0.2.1-x64-portable.zip`**：绿色免安装单文件版本，双击即用（支持圆形 Grok Bot 动画、媒体控制、时间/电量/音量、全屏自动隐藏与自动检查更新）。
 
 > 说明：正式发布的用户版本已完全移除所有测试通知菜单与演示数据。
 
@@ -78,9 +80,9 @@ cargo build --release
 
 ## 开启全部 Windows 系统通知接管（Sparse Package 稀疏包）
 
-Windows 规定调用 `UserNotificationListener` 的应用必须拥有**包标识（Package Identity）**并经过用户授权。直接作为普通 `.exe` 运行时，程序会自动降级，不会报错，媒体控制、状态面板和多条测试通知仍可正常使用。
+Windows 规定调用 `UserNotificationListener` 的应用必须拥有**包标识（Package Identity）**并经过用户授权。直接作为普通 `.exe` 运行时，程序会自动降级，不会报错，圆形伴侣、媒体控制、状态面板以及 QQ/微信等主流聊天软件的任务栏闪烁提醒仍可正常使用。
 
-已内置完整双向同步（新消息弹出、多条翻页 `‹ 1 / N ›`、单条关闭、一键全部清空、与 Windows 通知中心同步移除）。如需接管真实系统通知：
+已内置完整双向同步（实时事件监听、多条翻页 `‹ 1 / N ›`、单条关闭、一键全部清空、与 Windows 通知中心同步移除）。如需接管全部系统通知正文：
 
 1. 用**管理员 PowerShell** 在仓库根目录执行一条命令（会自动启用 `--features sparse-package` 编译、生成自签名开发证书、打包签名并注册稀疏包）：
    ```powershell
@@ -88,7 +90,10 @@ Windows 规定调用 `UserNotificationListener` 的应用必须拥有**包标识
    ```
    （也可先普通权限运行 `.\packaging\register-sparse.ps1 -PackOnly` 仅打包签名。）
 2. 启动 `target\release\dynamic-island.exe`，在弹出的系统权限提示中点击**允许**。
-3. **不想看到右下角重复系统弹窗？** Windows 不允许第三方应用直接劫持/吞掉系统原生 Toast，建议右键托盘图标 → **打开勿扰 / 专注模式设置** 开启勿扰模式（或只关闭对应应用的「显示通知横幅」并保留「通知中心」），即可由灵动岛接管所有消息展示。
+3. **QQ / 微信消息提示说明**：
+   - 如需在灵动岛显示 **QQ 好友昵称与具体消息预览**，请确保在 **QQ 设置 → 消息通知** 中开启新消息系统通知，并在 **Windows 设置 → 系统 → 通知** 中保持 **QQ** 为开启状态。
+   - 即使关闭系统横幅，或使用不走 Windows Toast 通道的 **微信 4.x / 旧版 QQ**，灵动岛也会通过任务栏闪烁通道自动弹出新消息提醒。
+4. **不想看到右下角重复系统弹窗？** Windows 不允许第三方应用直接劫持/吞掉系统原生 Toast，建议右键托盘图标 → **打开勿扰 / 专注模式设置** 开启勿扰模式（或只关闭对应应用的「显示通知横幅」并保留「通知中心」），即可由灵动岛接管所有消息展示。
 
 ## 开源协议
 

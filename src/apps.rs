@@ -56,15 +56,27 @@ pub fn identify_app(raw_display_name: &str, aumid: &str) -> AppProfile {
     let id_l = aumid.to_lowercase();
     let matches = |needle: &str| id_l.contains(needle) || name_l.contains(needle);
 
+    let is_qq_non_chat = matches("qqmusic")
+        || matches("qqbrowser")
+        || matches("qqpinyin")
+        || raw_display_name.contains("QQ音乐")
+        || raw_display_name.contains("QQ浏览器")
+        || raw_display_name.contains("QQ输入法");
+
     let (kind, display, accent) = if matches("wechat") || matches("weixin") || raw_display_name.contains("微信") {
         (AppKind::WeChat, "微信", 0x07C160)
-    } else if id_l == "qq"
-        || id_l.starts_with("tencent.qq")
-        || id_l.contains("\\qq")
-        || id_l.contains(".qq")
-        || name_l == "qq"
-        || name_l.contains("tim")
-        || raw_display_name.contains("腾讯QQ")
+    } else if !is_qq_non_chat
+        && (id_l == "qq"
+            || id_l.starts_with("tencent.qq")
+            || id_l.starts_with("qqextension")
+            || id_l.contains("\\qq")
+            || id_l.contains(".qq")
+            || id_l.contains("qqnt")
+            || name_l == "qq"
+            || name_l == "qqnt"
+            || name_l == "tim"
+            || raw_display_name.contains("腾讯QQ")
+            || raw_display_name.contains("腾讯qq"))
     {
         (AppKind::QQ, "QQ", 0x12B7F5)
     } else if matches("com.stablyai.orca") || matches("orca") {
@@ -228,6 +240,60 @@ pub fn adapt_notification(
     }
 }
 
+/// Identifies mainstream IM/messaging apps from a Win32 executable name (for taskbar-flash fallback).
+/// Only matches known messaging apps so random desktop windows flashing never spam the island.
+pub fn identify_im_process(exe_path_or_name: &str) -> Option<AppProfile> {
+    let base = exe_path_or_name
+        .rsplit(['\\', '/'])
+        .next()
+        .unwrap_or(exe_path_or_name)
+        .to_lowercase();
+
+    match base.as_str() {
+        "qq.exe" | "qqnt.exe" | "tim.exe" => Some(identify_app("QQ", "QQ")),
+        "weixin.exe" | "wechat.exe" => Some(identify_app("微信", "WeChat")),
+        "feishu.exe" | "lark.exe" => Some(identify_app("飞书", "Feishu")),
+        "dingtalk.exe" => Some(identify_app("钉钉", "DingTalk")),
+        "telegram.exe" => Some(identify_app("Telegram", "Telegram.TelegramDesktop")),
+        "discord.exe" => Some(identify_app("Discord", "com.squirrel.Discord.Discord")),
+        "slack.exe" => Some(identify_app("Slack", "Slack")),
+        "ms-teams.exe" | "teams.exe" => Some(identify_app("Teams", "Teams")),
+        "orca.exe" => Some(identify_app("Orca", "com.stablyai.orca")),
+        _ => None,
+    }
+}
+
+/// Formats a clean Chinese notification for apps that signal new messages via taskbar flash
+/// (e.g. QQ / WeChat 4.x when Windows Toast banners are disabled or unsupported).
+pub fn adapt_flash_notification(app: AppProfile, window_title: &str) -> AdaptedNotification {
+    let cleaned = window_title.trim();
+    let lower = cleaned.to_lowercase();
+    let generic_title = cleaned.is_empty()
+        || lower == app.display_name.to_lowercase()
+        || matches!(
+            lower.as_str(),
+            "qq" | "qqnt" | "tim" | "微信" | "wechat" | "weixin" | "飞书" | "feishu" | "lark"
+                | "钉钉" | "dingtalk" | "telegram" | "discord" | "slack" | "teams" | "orca"
+        );
+
+    let (title, body) = if generic_title {
+        (
+            app.display_name.clone(),
+            "收到新消息 · 切换窗口查看".to_string(),
+        )
+    } else {
+        (cleaned.to_string(), "发来一条新消息".to_string())
+    };
+
+    AdaptedNotification {
+        app,
+        title,
+        body,
+        tag: Some("新消息".to_string()),
+        priority: NotificationPriority::Normal,
+    }
+}
+
 fn contains_any(text: &str, needles: &[&str]) -> bool {
     needles.iter().any(|n| text.contains(n))
 }
@@ -283,6 +349,40 @@ mod tests {
             identify_app("", "OpenAI.Codex_2p2nqsd0c76g0!App").kind,
             AppKind::Codex
         );
+        assert_eq!(
+            identify_app(
+                "微信",
+                "{6D809377-6AF0-444B-8957-A3773F02200E}\\Tencent\\Weixin\\Weixin.exe"
+            )
+            .kind,
+            AppKind::WeChat
+        );
+        assert_eq!(
+            identify_app("", "QQExtension_fv0hcek9q9tbw!QQExtension.Menu").kind,
+            AppKind::QQ
+        );
+        // Must not misclassify QQMusic / QQBrowser as QQ chat.
+        assert_ne!(identify_app("QQ音乐", "QQMusic").kind, AppKind::QQ);
+        assert_ne!(identify_app("QQ浏览器", "QQBrowser").kind, AppKind::QQ);
+    }
+
+    #[test]
+    fn identifies_im_processes_and_formats_flash_alerts() {
+        let qq = identify_im_process(r"C:\Program Files\Tencent\QQNT\QQ.exe").unwrap();
+        assert_eq!(qq.kind, AppKind::QQ);
+        let generic = adapt_flash_notification(qq.clone(), "QQ");
+        assert_eq!(generic.title, "QQ");
+        assert_eq!(generic.tag.as_deref(), Some("新消息"));
+
+        let chat = adapt_flash_notification(qq, "开发交流群");
+        assert_eq!(chat.title, "开发交流群");
+        assert_eq!(chat.body, "发来一条新消息");
+
+        let wx = identify_im_process(r"C:\Program Files\Tencent\Weixin\Weixin.exe").unwrap();
+        assert_eq!(wx.kind, AppKind::WeChat);
+
+        assert!(identify_im_process(r"C:\Program Files\QQMusic\QQMusic.exe").is_none());
+        assert!(identify_im_process("notepad.exe").is_none());
     }
 
     #[test]

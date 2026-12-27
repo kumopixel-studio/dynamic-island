@@ -1,16 +1,20 @@
 //! Win32 frameless topmost composition window with VSync-paced frame scheduling,
 //! dynamic click-through hit-testing, hover debounce, and Chinese tray menu.
 
+use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
-use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WAIT_OBJECT_0, WPARAM};
+use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, LRESULT, POINT, WAIT_OBJECT_0, WPARAM};
 use windows::Win32::Graphics::Gdi::{
     ClientToScreen, GetMonitorInfoW, MONITOR_DEFAULTTOPRIMARY, MONITORINFO, MonitorFromPoint,
     ScreenToClient,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::SystemInformation::GetTickCount;
-use windows::Win32::System::Threading::INFINITE;
+use windows::Win32::System::Threading::{
+    INFINITE, OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
+    QueryFullProcessImageNameW,
+};
 use windows::Win32::UI::Controls::WM_MOUSELEAVE;
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
@@ -22,27 +26,30 @@ use windows::Win32::UI::Shell::{
     ShellExecuteW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    AppendMenuW, CW_USEDEFAULT, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu,
-    DestroyWindow, DispatchMessageW, GetCursorPos, HTCLIENT, HTTRANSPARENT, IDI_APPLICATION,
-    KillTimer, LoadIconW, MF_CHECKED, MF_SEPARATOR, MF_STRING, MF_UNCHECKED, MSG,
-    MWMO_INPUTAVAILABLE, MsgWaitForMultipleObjectsEx, PM_REMOVE, PeekMessageW, PostQuitMessage,
-    QS_ALLINPUT, RegisterClassW, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOZORDER, SetForegroundWindow,
-    SetTimer, SetWindowLongPtrW, SetWindowPos, ShowWindow, TPM_BOTTOMALIGN, TPM_LEFTALIGN,
-    TPM_RETURNCMD, TrackPopupMenu, TranslateMessage, WM_APP, WM_DESTROY, WM_DISPLAYCHANGE,
-    WM_DPICHANGED, WM_LBUTTONUP, WM_MOUSEMOVE, WM_NCHITTEST, WM_QUIT, WM_RBUTTONUP, WM_TIMER,
-    WNDCLASSW, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
-    WS_POPUP, GWLP_USERDATA,
+    AppendMenuW, CW_USEDEFAULT, CreatePopupMenu, CreateWindowExW, DefWindowProcW,
+    DeregisterShellHookWindow, DestroyMenu, DestroyWindow, DispatchMessageW, GetCursorPos,
+    GetForegroundWindow, GetWindowTextW, GetWindowThreadProcessId, GWLP_USERDATA,
+    HSHELL_WINDOWACTIVATED, HTCLIENT, HTTRANSPARENT, IDI_APPLICATION, KillTimer, LoadIconW,
+    MF_CHECKED, MF_SEPARATOR, MF_STRING, MF_UNCHECKED, MSG, MWMO_INPUTAVAILABLE,
+    MsgWaitForMultipleObjectsEx, PM_REMOVE, PeekMessageW, PostQuitMessage, QS_ALLINPUT,
+    RegisterClassW, RegisterShellHookWindow, RegisterWindowMessageW, SW_SHOWNOACTIVATE,
+    SWP_NOACTIVATE, SWP_NOZORDER, SetForegroundWindow, SetTimer, SetWindowLongPtrW, SetWindowPos,
+    ShowWindow, TPM_BOTTOMALIGN, TPM_LEFTALIGN, TPM_RETURNCMD, TrackPopupMenu, TranslateMessage,
+    WM_APP, WM_DESTROY, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_LBUTTONUP, WM_MOUSEMOVE, WM_NCHITTEST,
+    WM_QUIT, WM_RBUTTONUP, WM_TIMER, WNDCLASSW, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP,
+    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
-use windows::core::{HSTRING, PCWSTR, Result, w};
+use windows::core::{HSTRING, PCWSTR, PWSTR, Result, w};
 
+use crate::apps::{AppKind, adapt_flash_notification, identify_im_process};
 use crate::media::{MediaCommand, MediaEvent, MediaWorker, spawn_media_worker};
 use crate::notifications::{
     NotifCommand, NotifEvent, NotificationWorker, spawn_notification_worker,
 };
 use crate::renderer::Renderer;
 use crate::spring::{CANVAS_H, CANVAS_W, HitAction};
-use crate::state::IslandState;
-use crate::system::query_system_snapshot;
+use crate::state::{IslandState, NotificationItem};
+use crate::system::{local_time_strings, query_system_snapshot};
 use crate::updater::{
     CURRENT_VERSION, UpdateCommand, UpdateEvent, UpdateState, UpdaterWorker, spawn_updater_worker,
 };
@@ -64,6 +71,9 @@ const MENU_CHECK_UPDATE: usize = 1008;
 const MENU_EXIT: usize = 1099;
 
 const HOVER_LEAVE_DEBOUNCE: Duration = Duration::from_millis(110);
+const HSHELL_FLASH_CODE: u32 = 0x8006; // HSHELL_REDRAW | HSHELL_HIGHBIT
+const HSHELL_RUDEAPPACTIVATED_CODE: u32 = 0x8004; // HSHELL_WINDOWACTIVATED | HSHELL_HIGHBIT
+const FLASH_NOTIF_ID_START: u32 = 0xF000_0001;
 
 struct AppData {
     hwnd: HWND,
@@ -73,30 +83,51 @@ struct AppData {
     media: MediaWorker,
     notifs: NotificationWorker,
     updater: UpdaterWorker,
+    wm_shellhook: u32,
+    shell_hook_registered: bool,
+    next_flash_id: u32,
+    recent_toast_by_app: HashMap<AppKind, Instant>,
+    recent_flash_by_key: HashMap<(AppKind, isize), (Instant, String)>,
     last_frame: Instant,
     needs_render: bool,
     tracking_leave: bool,
     hover_leave_deadline: Option<Instant>,
     prev_mouse_down: bool,
+    was_open: bool,
     quitting: bool,
 }
 
 impl AppData {
     fn check_outside_click_collapse(&mut self, now: Instant) {
-        let down = unsafe {
-            (GetAsyncKeyState(VK_LBUTTON.0 as i32) as u16 & 0x8000) != 0
-                || (GetAsyncKeyState(VK_RBUTTON.0 as i32) as u16 & 0x8000) != 0
-        };
-        let just_pressed = down && !self.prev_mouse_down;
-        self.prev_mouse_down = down;
-
-        if !just_pressed {
-            return;
-        }
         let open = self.state.hovered
             || self.state.pinned_expanded
             || self.state.has_active_banner(now);
+
+        let (l_state, r_state) = unsafe {
+            (
+                GetAsyncKeyState(VK_LBUTTON.0 as i32) as u16,
+                GetAsyncKeyState(VK_RBUTTON.0 as i32) as u16,
+            )
+        };
+        let down = (l_state & 0x8000) != 0 || (r_state & 0x8000) != 0;
+        let pressed_since_last = (l_state & 0x0001) != 0 || (r_state & 0x0001) != 0;
+
         if !open {
+            self.was_open = false;
+            self.prev_mouse_down = down;
+            return;
+        }
+        // On the very first tick after opening, consume any stale click bit from the click that opened us.
+        if !self.was_open {
+            self.was_open = true;
+            self.prev_mouse_down = down;
+            return;
+        }
+
+        let clicked = (down && !self.prev_mouse_down) || pressed_since_last;
+        self.prev_mouse_down = down;
+
+        if !clicked {
             return;
         }
 
@@ -107,6 +138,8 @@ impl AppData {
         let (dx, dy) = self.screen_to_dip(cur);
         if self.state.hit_test(dx, dy, now) == HitAction::None {
             self.hover_leave_deadline = None;
+            self.tracking_leave = false;
+            self.was_open = false;
             if self.state.collapse_immediately(now) {
                 self.needs_render = true;
             }
@@ -203,6 +236,7 @@ impl AppData {
             HitAction::DismissNotification => {
                 if let Some(removed) = self.state.dismiss_selected_notification(now)
                     && !removed.is_demo
+                    && !removed.is_flash_alert
                 {
                     let _ = self.notifs.tx_cmd.send(NotifCommand::Dismiss(removed.id));
                 }
@@ -232,7 +266,8 @@ impl AppData {
                 self.state.prefer_notifications_tab = !self.state.prefer_notifications_tab;
             }
             HitAction::PillBody => {
-                self.state.pinned_expanded = !self.state.pinned_expanded;
+                let next = !self.state.pinned_expanded;
+                self.state.set_pinned_expanded(next, now);
             }
             HitAction::None => {}
         }
@@ -256,7 +291,10 @@ impl AppData {
         while let Ok(ev) = self.notifs.rx_event.try_recv() {
             match ev {
                 NotifEvent::Status(status) => self.state.notif_status = status,
-                NotifEvent::Added(item) => self.state.push_notification(item, now),
+                NotifEvent::Added(item) => {
+                    self.recent_toast_by_app.insert(item.app.kind, now);
+                    self.state.push_notification(item, now);
+                }
                 NotifEvent::RemovedIds(ids) => {
                     self.state.remove_notifications_by_ids(&ids, now);
                 }
@@ -264,6 +302,87 @@ impl AppData {
             changed = true;
         }
         if changed {
+            self.mark_dirty(now);
+        }
+    }
+
+    fn handle_shell_flash(&mut self, target_hwnd: HWND) {
+        if target_hwnd.0.is_null() || target_hwnd == self.hwnd {
+            return;
+        }
+        if unsafe { GetForegroundWindow() } == target_hwnd {
+            return;
+        }
+        let Some(exe_name) = process_exe_name_for_hwnd(target_hwnd) else {
+            return;
+        };
+        let Some(app) = identify_im_process(&exe_name) else {
+            return;
+        };
+
+        let now = Instant::now();
+        // Suppress flash fallback when a real Windows Toast already arrived for this app.
+        if let Some(last_toast) = self.recent_toast_by_app.get(&app.kind)
+            && now.saturating_duration_since(*last_toast) < Duration::from_secs(4)
+        {
+            return;
+        }
+
+        let title = window_title_for_hwnd(target_hwnd);
+        let key = (app.kind, target_hwnd.0 as isize);
+        if let Some((last_flash, prev_title)) = self.recent_flash_by_key.get(&key) {
+            let elapsed = now.saturating_duration_since(*last_flash);
+            if elapsed < Duration::from_millis(1500)
+                || (*prev_title == title && elapsed < Duration::from_secs(8))
+            {
+                return;
+            }
+        }
+        self.recent_flash_by_key.insert(key, (now, title.clone()));
+
+        let adapted = adapt_flash_notification(app, &title);
+        let (time_label, _) = local_time_strings();
+        let id = self.next_flash_id;
+        self.next_flash_id = if self.next_flash_id >= 0xFFFF_FFFE {
+            FLASH_NOTIF_ID_START
+        } else {
+            self.next_flash_id + 1
+        };
+
+        self.state.push_notification(
+            NotificationItem {
+                id,
+                app: adapted.app,
+                title: adapted.title,
+                body: adapted.body,
+                tag: adapted.tag,
+                priority: adapted.priority,
+                time_label,
+                app_logo: None,
+                logo_id: 0,
+                is_demo: false,
+                is_flash_alert: true,
+            },
+            now,
+        );
+        self.mark_dirty(now);
+    }
+
+    fn handle_shell_window_activated(&mut self, target_hwnd: HWND) {
+        if target_hwnd.0.is_null() || target_hwnd == self.hwnd {
+            return;
+        }
+        let Some(exe_name) = process_exe_name_for_hwnd(target_hwnd) else {
+            return;
+        };
+        let Some(app) = identify_im_process(&exe_name) else {
+            return;
+        };
+
+        self.recent_flash_by_key
+            .retain(|(kind, _), _| *kind != app.kind);
+        let now = Instant::now();
+        if self.state.dismiss_flash_alerts_for_app(app.kind, now) {
             self.mark_dirty(now);
         }
     }
@@ -365,7 +484,8 @@ impl AppData {
             let now = Instant::now();
             match cmd.0 as usize {
                 MENU_TOGGLE_EXPAND => {
-                    self.state.pinned_expanded = !self.state.pinned_expanded;
+                    let next = !self.state.pinned_expanded;
+                    self.state.set_pinned_expanded(next, now);
                     self.state.trigger_bounce(-80.0);
                     self.mark_dirty(now);
                 }
@@ -401,7 +521,7 @@ impl AppData {
                         }
                         UpdateState::Downloading(_) | UpdateState::Checking => {}
                         _ => {
-                            self.state.pinned_expanded = true;
+                            self.state.set_pinned_expanded(true, now);
                             let _ = self.updater.tx_cmd.send(UpdateCommand::CheckNow);
                             self.mark_dirty(now);
                         }
@@ -458,6 +578,8 @@ pub fn run() -> Result<()> {
         let media = spawn_media_worker(hwnd.0 as isize, WM_MEDIA_UPDATE);
         let notifs = spawn_notification_worker(hwnd.0 as isize, WM_NOTIF_UPDATE);
         let updater = spawn_updater_worker(hwnd.0 as isize, WM_APP_UPDATE);
+        let wm_shellhook = RegisterWindowMessageW(w!("SHELLHOOK"));
+        let shell_hook_registered = RegisterShellHookWindow(hwnd).as_bool();
 
         let app = Box::new(AppData {
             hwnd,
@@ -467,11 +589,17 @@ pub fn run() -> Result<()> {
             media,
             notifs,
             updater,
+            wm_shellhook,
+            shell_hook_registered,
+            next_flash_id: FLASH_NOTIF_ID_START,
+            recent_toast_by_app: HashMap::new(),
+            recent_flash_by_key: HashMap::new(),
             last_frame: now,
             needs_render: true,
             tracking_leave: false,
             hover_leave_deadline: None,
             prev_mouse_down: false,
+            was_open: false,
             quitting: false,
         });
         let app_ptr = Box::into_raw(app);
@@ -531,7 +659,7 @@ pub fn run() -> Result<()> {
                 || app_ref.state.has_active_banner(now);
             let idle_wakeup = if !animating {
                 if open_needs_click_poll {
-                    Some(Duration::from_millis(24))
+                    Some(Duration::from_millis(16))
                 } else {
                     app_ref.state.next_idle_wakeup(now)
                 }
@@ -543,7 +671,7 @@ pub fn run() -> Result<()> {
                 (false, Some(deadline), _) => deadline
                     .saturating_duration_since(now)
                     .as_millis()
-                    .clamp(1, 24) as u32,
+                    .clamp(1, 16) as u32,
                 (false, None, Some(dur)) => dur.as_millis().clamp(16, 6000) as u32,
                 (false, None, None) => INFINITE,
             };
@@ -750,8 +878,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             if ev == WM_RBUTTONUP {
                 app.show_tray_menu();
             } else if ev == WM_LBUTTONUP {
-                app.state.pinned_expanded = !app.state.pinned_expanded;
-                app.mark_dirty(Instant::now());
+                let now = Instant::now();
+                let next = !app.state.pinned_expanded;
+                app.state.set_pinned_expanded(next, now);
+                app.mark_dirty(now);
             }
             LRESULT(0)
         }
@@ -770,11 +900,118 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         }
         WM_DESTROY => {
             unsafe {
+                if app.shell_hook_registered {
+                    let _ = DeregisterShellHookWindow(hwnd);
+                    app.shell_hook_registered = false;
+                }
                 let _ = KillTimer(Some(hwnd), TIMER_SYSTEM_ID);
                 PostQuitMessage(0);
             }
             LRESULT(0)
         }
-        _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
+        _ => {
+            if app.wm_shellhook != 0 && msg == app.wm_shellhook {
+                let code = wparam.0 as u32;
+                let target_hwnd = HWND(lparam.0 as _);
+                if code == HSHELL_FLASH_CODE {
+                    app.handle_shell_flash(target_hwnd);
+                } else if code == HSHELL_WINDOWACTIVATED || code == HSHELL_RUDEAPPACTIVATED_CODE {
+                    app.handle_shell_window_activated(target_hwnd);
+                }
+                return LRESULT(0);
+            }
+            unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+        }
+    }
+}
+
+fn process_exe_name_for_hwnd(hwnd: HWND) -> Option<String> {
+    unsafe {
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(hwnd, Some(&mut pid));
+        if pid == 0 {
+            return None;
+        }
+        let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
+        let mut buf = [0u16; 512];
+        let mut len = buf.len() as u32;
+        let ok = QueryFullProcessImageNameW(
+            handle,
+            PROCESS_NAME_WIN32,
+            PWSTR(buf.as_mut_ptr()),
+            &mut len,
+        )
+        .is_ok();
+        let _ = CloseHandle(handle);
+        if !ok || len == 0 {
+            return None;
+        }
+        let full = String::from_utf16_lossy(&buf[..len as usize]);
+        Some(full.rsplit('\\').next().unwrap_or(&full).to_string())
+    }
+}
+
+fn window_title_for_hwnd(hwnd: HWND) -> String {
+    unsafe {
+        let mut buf = [0u16; 256];
+        let len = GetWindowTextW(hwnd, &mut buf);
+        if len <= 0 {
+            String::new()
+        } else {
+            String::from_utf16_lossy(&buf[..len as usize])
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    unsafe extern "system" fn shell_test_wndproc(
+        hwnd: HWND,
+        msg: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+    ) -> LRESULT {
+        unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+    }
+
+    #[test]
+    fn register_shell_hook_and_process_query_succeed() {
+        unsafe {
+            let hinst = GetModuleHandleW(None).unwrap();
+            let class_name = w!("DynamicIslandShellHookTest");
+            let wc = WNDCLASSW {
+                lpfnWndProc: Some(shell_test_wndproc),
+                hInstance: hinst.into(),
+                lpszClassName: class_name,
+                ..Default::default()
+            };
+            RegisterClassW(&wc);
+            let hwnd = CreateWindowExW(
+                WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+                class_name,
+                w!("ShellHookTestTitle"),
+                WS_POPUP,
+                0,
+                0,
+                16,
+                16,
+                None,
+                None,
+                Some(hinst.into()),
+                None,
+            )
+            .expect("create shell hook test window");
+
+            assert_ne!(RegisterWindowMessageW(w!("SHELLHOOK")), 0);
+            assert!(RegisterShellHookWindow(hwnd).as_bool());
+            assert_eq!(window_title_for_hwnd(hwnd), "ShellHookTestTitle");
+            let exe = process_exe_name_for_hwnd(hwnd).expect("query own process exe name");
+            assert!(exe.to_lowercase().ends_with(".exe"));
+
+            let _ = DeregisterShellHookWindow(hwnd);
+            let _ = DestroyWindow(hwnd);
+        }
     }
 }

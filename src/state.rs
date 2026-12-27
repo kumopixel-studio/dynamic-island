@@ -2,7 +2,7 @@
 
 use std::time::{Duration, Instant};
 
-use crate::apps::{AppProfile, NotificationPriority};
+use crate::apps::{AppKind, AppProfile, NotificationPriority};
 #[cfg(test)]
 use crate::apps::adapt_notification;
 use crate::spring::{CANVAS_W, ExpandedButtons, HitAction, Rect, Spring, TOP_MARGIN, expanded_buttons};
@@ -40,6 +40,7 @@ pub struct NotificationItem {
     pub app_logo: Option<RgbaImage>,
     pub logo_id: u64,
     pub is_demo: bool,
+    pub is_flash_alert: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -110,6 +111,7 @@ pub struct IslandState {
 
     pub hovered: bool,
     pub pinned_expanded: bool,
+    pub pin_collapse_at: Option<Instant>,
     pub prefer_notifications_tab: bool,
     pub auto_hide_fullscreen: bool,
     pub media_tracking_enabled: bool,
@@ -154,6 +156,7 @@ impl IslandState {
             system: SystemSnapshot::default(),
             hovered: false,
             pinned_expanded: false,
+            pin_collapse_at: None,
             prefer_notifications_tab: false,
             auto_hide_fullscreen: true,
             media_tracking_enabled: true,
@@ -226,13 +229,21 @@ impl IslandState {
     }
 
     pub fn push_notification(&mut self, item: NotificationItem, now: Instant) {
-        if let Some(existing) = self.notifications.iter_mut().find(|n| n.id == item.id) {
-            *existing = item;
-            return;
+        // When a real Toast arrives for an app, seamlessly upgrade any synthetic taskbar-flash alert.
+        if !item.is_flash_alert {
+            self.notifications
+                .retain(|n| !(n.is_flash_alert && n.app.kind == item.app.kind));
         }
+
+        // If a notification with the same ID is updated (e.g. QQ/IM replacing a grouped toast),
+        // promote it to the front and pop a fresh banner so updates are never silently dropped.
+        if let Some(pos) = self.notifications.iter().position(|n| n.id == item.id) {
+            self.notifications.remove(pos);
+        }
+
         let duration = match item.priority {
-            NotificationPriority::High => Duration::from_secs(10),
-            NotificationPriority::Normal => Duration::from_secs(5),
+            NotificationPriority::High => Duration::from_secs(6),
+            NotificationPriority::Normal => Duration::from_millis(3200),
         };
         self.notifications.insert(0, item);
         if self.notifications.len() > 30 {
@@ -246,6 +257,25 @@ impl IslandState {
         self.ripple_phase = 0.0;
         self.trigger_bounce(120.0);
         self.sync_targets(now);
+    }
+
+    /// Auto-dismisses synthetic taskbar-flash alerts for an app once the user focuses its window.
+    pub fn dismiss_flash_alerts_for_app(&mut self, kind: AppKind, now: Instant) -> bool {
+        let before = self.notifications.len();
+        self.notifications
+            .retain(|n| !(n.is_flash_alert && n.app.kind == kind));
+        if self.notifications.len() == before {
+            return false;
+        }
+        if self.notifications.is_empty() {
+            self.selected_notif_index = 0;
+            self.banner_until = None;
+            self.prefer_notifications_tab = false;
+        } else if self.selected_notif_index >= self.notifications.len() {
+            self.selected_notif_index = self.notifications.len() - 1;
+        }
+        self.sync_targets(now);
+        true
     }
 
     #[cfg(test)]
@@ -266,6 +296,7 @@ impl IslandState {
                 app_logo: None,
                 logo_id: 0,
                 is_demo: true,
+                is_flash_alert: false,
             },
             now,
         );
@@ -314,7 +345,7 @@ impl IslandState {
         }
         let before = self.notifications.len();
         self.notifications
-            .retain(|n| n.is_demo || !ids.contains(&n.id));
+            .retain(|n| n.is_demo || n.is_flash_alert || !ids.contains(&n.id));
         if self.notifications.len() == before {
             return false;
         }
@@ -337,6 +368,17 @@ impl IslandState {
         self.sync_targets(now);
     }
 
+    /// Pins the expanded card open with a short auto-collapse countdown so it never feels stuck.
+    pub fn set_pinned_expanded(&mut self, pinned: bool, now: Instant) {
+        self.pinned_expanded = pinned;
+        self.pin_collapse_at = if pinned {
+            Some(now + Duration::from_millis(2600))
+        } else {
+            None
+        };
+        self.sync_targets(now);
+    }
+
     /// Snappily collapses any expanded card or active notification banner back to the idle orb.
     pub fn collapse_immediately(&mut self, now: Instant) -> bool {
         let was_open = self.hovered || self.pinned_expanded || self.banner_until.is_some();
@@ -345,6 +387,7 @@ impl IslandState {
         }
         self.hovered = false;
         self.pinned_expanded = false;
+        self.pin_collapse_at = None;
         self.banner_until = None;
         self.sync_targets(now);
         true
@@ -503,6 +546,15 @@ impl IslandState {
                 self.banner_until = None;
             }
         }
+        if self.pinned_expanded {
+            if self.hovered {
+                // Keep card open while the cursor is inside; retract briskly after cursor leaves.
+                self.pin_collapse_at = Some(now + Duration::from_millis(1600));
+            } else if matches!(self.pin_collapse_at, Some(deadline) if now >= deadline) {
+                self.pinned_expanded = false;
+                self.pin_collapse_at = None;
+            }
+        }
         self.sync_targets(now);
         self.width.step(dt);
         self.height.step(dt);
@@ -583,14 +635,24 @@ impl IslandState {
     }
 
     pub fn next_idle_wakeup(&self, now: Instant) -> Option<Duration> {
-        if self.is_hidden() || self.hovered || self.pinned_expanded {
+        if self.is_hidden() {
+            return None;
+        }
+        if self.pinned_expanded && !self.hovered {
+            if let Some(deadline) = self.pin_collapse_at {
+                return Some(deadline.saturating_duration_since(now).max(Duration::from_millis(16)));
+            }
+        }
+        if self.hovered || self.pinned_expanded {
             return None;
         }
         if self.blink_started_at.is_some() {
             return Some(Duration::from_millis(8));
         }
         if self.has_active_banner(now) {
-            return self.banner_until.map(|d| d.saturating_duration_since(now).max(Duration::from_millis(16)));
+            return self
+                .banner_until
+                .map(|d| d.saturating_duration_since(now).max(Duration::from_millis(16)));
         }
         Some(self.next_blink_at.saturating_duration_since(now).max(Duration::from_millis(16)))
     }
@@ -692,6 +754,27 @@ mod tests {
     }
 
     #[test]
+    fn pinned_expanded_auto_collapses_after_mouse_leaves() {
+        let mut state = IslandState::new();
+        let t0 = Instant::now();
+        state.set_pinned_expanded(true, t0);
+        assert_eq!(state.current_view(t0), IslandView::ExpandedStatus);
+
+        // Hovering keeps it open.
+        state.hovered = true;
+        let t_hover = t0 + Duration::from_secs(2);
+        state.step(0.016, t_hover);
+        assert!(state.pinned_expanded);
+
+        // Leaving triggers crisp auto-collapse after 1.6s.
+        state.hovered = false;
+        let t_after = t_hover + Duration::from_millis(1700);
+        state.step(0.016, t_after);
+        assert!(!state.pinned_expanded);
+        assert_eq!(state.current_view(t_after), IslandView::IdleCompact);
+    }
+
+    #[test]
     fn collapse_immediately_closes_expanded_and_banner() {
         let mut state = IslandState::new();
         let t0 = Instant::now();
@@ -704,6 +787,111 @@ mod tests {
         assert!(state.banner_until.is_none());
         assert_eq!(state.current_view(t0), IslandView::IdleCompact);
         assert!(!state.collapse_immediately(t0));
+    }
+
+    #[test]
+    fn same_id_update_retriggers_banner_and_real_toast_replaces_flash_alert() {
+        let mut state = IslandState::new();
+        let t0 = Instant::now();
+        let qq_flash = crate::apps::adapt_flash_notification(
+            crate::apps::identify_app("QQ", "QQ"),
+            "QQ",
+        );
+        state.push_notification(
+            NotificationItem {
+                id: 0xF000_0001,
+                app: qq_flash.app,
+                title: qq_flash.title,
+                body: qq_flash.body,
+                tag: qq_flash.tag,
+                priority: qq_flash.priority,
+                time_label: "02:00".to_string(),
+                app_logo: None,
+                logo_id: 0,
+                is_demo: false,
+                is_flash_alert: true,
+            },
+            t0,
+        );
+        assert_eq!(state.notifications.len(), 1);
+        assert!(state.notifications[0].is_flash_alert);
+
+        // Real QQ toast seamlessly upgrades the flash placeholder without duplicating.
+        let t1 = t0 + Duration::from_millis(400);
+        let qq_real = adapt_notification("QQ", "QQ", "老张", "在吗？");
+        state.push_notification(
+            NotificationItem {
+                id: 42,
+                app: qq_real.app.clone(),
+                title: qq_real.title,
+                body: qq_real.body,
+                tag: qq_real.tag,
+                priority: qq_real.priority,
+                time_label: "02:00".to_string(),
+                app_logo: None,
+                logo_id: 0,
+                is_demo: false,
+                is_flash_alert: false,
+            },
+            t1,
+        );
+        assert_eq!(state.notifications.len(), 1);
+        assert_eq!(state.notifications[0].id, 42);
+        assert!(!state.notifications[0].is_flash_alert);
+
+        // Banner expires, then QQ updates the SAME notification id with new text -> re-pops banner!
+        let t2 = t1 + Duration::from_secs(5);
+        state.step(0.016, t2);
+        assert!(!state.has_active_banner(t2));
+        state.push_notification(
+            NotificationItem {
+                id: 42,
+                app: qq_real.app,
+                title: "老张".to_string(),
+                body: "[2条] 晚点开黑！".to_string(),
+                tag: Some("2条".to_string()),
+                priority: NotificationPriority::Normal,
+                time_label: "02:01".to_string(),
+                app_logo: None,
+                logo_id: 0,
+                is_demo: false,
+                is_flash_alert: false,
+            },
+            t2,
+        );
+        assert_eq!(state.notifications.len(), 1);
+        assert!(state.has_active_banner(t2));
+        assert_eq!(state.notifications[0].body, "[2条] 晚点开黑！");
+    }
+
+    #[test]
+    fn dismiss_flash_alerts_clears_only_matching_app_flash() {
+        let mut state = IslandState::new();
+        let t0 = Instant::now();
+        let qq_flash = crate::apps::adapt_flash_notification(
+            crate::apps::identify_app("QQ", "QQ"),
+            "QQ",
+        );
+        state.push_notification(
+            NotificationItem {
+                id: 0xF000_0001,
+                app: qq_flash.app,
+                title: qq_flash.title,
+                body: qq_flash.body,
+                tag: qq_flash.tag,
+                priority: qq_flash.priority,
+                time_label: "02:00".to_string(),
+                app_logo: None,
+                logo_id: 0,
+                is_demo: false,
+                is_flash_alert: true,
+            },
+            t0,
+        );
+        assert!(!state.dismiss_flash_alerts_for_app(AppKind::WeChat, t0));
+        assert_eq!(state.notifications.len(), 1);
+        assert!(state.dismiss_flash_alerts_for_app(AppKind::QQ, t0));
+        assert!(state.notifications.is_empty());
     }
 
     #[test]
