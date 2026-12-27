@@ -41,7 +41,6 @@ pub struct NotificationItem {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BotMood {
     Calm,
-    Curious,
     Typing,
     Sleepy,
 }
@@ -129,6 +128,10 @@ pub struct IslandState {
     pub bounce_offset: Spring,
     pub typing_energy: f32,
     pub typing_phase: f32,
+    pub typing_arc_angle: f32,
+    pub typing_squash: Spring,
+    pub typing_pulse_ring: f32,
+    pub typing_was_active: bool,
     pub ripple_phase: f32,
     pub pulse_phase: f32,
     pub anim_seed: u32,
@@ -171,6 +174,10 @@ impl IslandState {
             bounce_offset: Spring::new(0.0, 360.0, 18.0),
             typing_energy: 0.0,
             typing_phase: 0.0,
+            typing_arc_angle: 0.0,
+            typing_squash: Spring::new(0.0, 420.0, 20.0),
+            typing_pulse_ring: 1.0,
+            typing_was_active: false,
             ripple_phase: 0.0,
             pulse_phase: 0.0,
             anim_seed: 17,
@@ -188,7 +195,7 @@ impl IslandState {
         self.bounce_offset.velocity += impulse;
     }
 
-    /// Updates global cursor gaze tracking and privacy-safe keyboard/activity mood.
+    /// Updates global cursor gaze tracking (eyes-only!) and privacy-safe typing mood.
     /// Never inspects or stores which keys were pressed.
     pub fn update_user_interaction(
         &mut self,
@@ -197,42 +204,53 @@ impl IslandState {
         dist_screen: f32,
         typing_pulse: bool,
         idle_ms: u32,
+        now: Instant,
     ) {
+        // Mouse movement strictly controls eye gaze position — no resizing, recoloring, or bounce.
         if dist_screen > 1.0 && idle_ms < 25_000 {
-            let norm = (dist_screen / 260.0).clamp(0.0, 1.0);
+            let norm = (dist_screen / 240.0).clamp(0.0, 1.0);
             let ux = dx_screen / dist_screen;
             let uy = dy_screen / dist_screen;
-            self.gaze_x.set_target(ux * 4.4 * norm);
-            self.gaze_y.set_target(uy * 3.1 * norm);
+            self.gaze_x.set_target(ux * 4.6 * norm);
+            self.gaze_y.set_target(uy * 3.4 * norm);
         } else if idle_ms >= 25_000 {
             self.gaze_x.set_target(0.0);
             self.gaze_y.set_target(1.2);
         }
 
         if typing_pulse {
-            self.typing_energy = (self.typing_energy + 0.55).min(1.0);
-            self.trigger_bounce(22.0);
+            self.typing_energy = (self.typing_energy + 0.42).min(1.0);
+            // Crisp tactile squash/stretch pulse on each typing beat.
+            self.typing_squash.velocity += 9.5;
+            self.trigger_bounce(-38.0);
+            if self.typing_pulse_ring >= 0.72 {
+                self.typing_pulse_ring = 0.0;
+            }
         }
 
         let prev_mood = self.mood;
         self.mood = if idle_ms >= 30_000 {
             BotMood::Sleepy
-        } else if self.typing_energy > 0.18 {
+        } else if self.typing_energy > 0.14 {
             BotMood::Typing
-        } else if dist_screen < 150.0 {
-            BotMood::Curious
         } else {
             BotMood::Calm
         };
 
         if prev_mood == BotMood::Sleepy && self.mood != BotMood::Sleepy {
-            // Cute wake-up hop when the user returns after being away!
-            self.trigger_bounce(-95.0);
+            self.trigger_bounce(-90.0);
         }
 
+        // Track typing burst end -> trigger a soft satisfied blink settle.
+        if self.typing_was_active && self.mood != BotMood::Typing {
+            self.blink_started_at = Some(now);
+            self.blink_double = false;
+        }
+        self.typing_was_active = self.mood == BotMood::Typing;
+
+        // Eyes stay calm and unchanged on mouse movement; only adapt for typing or sleepy rest.
         let widen_target = match self.mood {
-            BotMood::Curious => 1.18,
-            BotMood::Typing => 1.06,
+            BotMood::Typing => 0.94,
             BotMood::Sleepy => 0.46,
             BotMood::Calm => 1.0,
         };
@@ -396,10 +414,10 @@ impl IslandState {
         let (w, h, r, exp) = match self.current_view(now) {
             IslandView::IdleCompact => {
                 if self.notifications.is_empty() {
-                    // Pure cute circular Grok Bot orb!
-                    (44.0, 44.0, 22.0, 0.0)
+                    // Pure round Grok Bot orb (subtly swells from 44 -> 49 while actively typing!).
+                    let d = 44.0 + self.typing_energy * 5.0;
+                    (d, d, d * 0.5, 0.0)
                 } else {
-                    // Slightly wider rounded pill so the round bot orb sits beside the unread badge.
                     (82.0, 42.0, 21.0, 0.0)
                 }
             }
@@ -521,11 +539,18 @@ impl IslandState {
         self.gaze_x.step(dt);
         self.gaze_y.step(dt);
         self.bounce_offset.step(dt);
+        self.typing_squash.step(dt);
 
-        // Smooth typing rhythm decay & shimmer phase.
-        self.typing_energy = (self.typing_energy - dt * 1.15).max(0.0);
+        // Smooth typing rhythm decay, orbiting arc spin, and burst ring propagation.
+        self.typing_energy = (self.typing_energy - dt * 0.85).max(0.0);
         if self.typing_energy > 0.02 {
-            self.typing_phase = (self.typing_phase + dt * 11.0) % std::f32::consts::TAU;
+            self.typing_phase = (self.typing_phase + dt * 10.5) % std::f32::consts::TAU;
+            self.typing_arc_angle =
+                (self.typing_arc_angle + dt * (2.6 + 4.2 * self.typing_energy))
+                    % std::f32::consts::TAU;
+        }
+        if self.typing_pulse_ring < 1.0 {
+            self.typing_pulse_ring = (self.typing_pulse_ring + dt * 1.9).min(1.0);
         }
 
         // Drive gentle breathing/floating on the idle orb (slower when sleepy).
@@ -626,7 +651,10 @@ impl IslandState {
         let high_prio = self.has_high_priority_alert(now) && !self.is_hidden();
         let ripple_running = self.ripple_phase > 0.0 && self.ripple_phase < 1.0 && !self.is_hidden();
         let orb_floating = !self.is_hidden() && !self.hovered && !self.pinned_expanded && self.expand_t.value < 0.05;
-        let typing_anim = self.typing_energy > 0.02 && !self.is_hidden();
+        let typing_anim = (self.typing_energy > 0.02
+            || self.typing_pulse_ring < 1.0
+            || !self.typing_squash.is_settled())
+            && !self.is_hidden();
 
         springs_moving
             || eq_animating

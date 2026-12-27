@@ -76,7 +76,7 @@ struct AppData {
 }
 
 impl AppData {
-    fn sample_global_interaction(&mut self) {
+    fn sample_global_interaction(&mut self, now: Instant) {
         let mut cur = POINT::default();
         if unsafe { GetCursorPos(&mut cur) }.is_err() {
             return;
@@ -93,8 +93,8 @@ impl AppData {
 
         let cursor_moved = (cur.x - self.last_cursor.x).abs() + (cur.y - self.last_cursor.y).abs();
         let input_updated = lii.dwTime != 0 && lii.dwTime != self.last_input_tick;
-        // Privacy-safe typing heuristic: new input timestamp while cursor didn't move!
-        let typing_pulse = input_updated && cursor_moved < 3;
+        // Privacy-safe typing heuristic: new input timestamp while cursor barely moved!
+        let typing_pulse = input_updated && cursor_moved < 4;
 
         self.last_cursor = cur;
         if input_updated {
@@ -116,7 +116,7 @@ impl AppData {
         let dy = (cur.y - orb_center.y) as f32;
         let dist = (dx * dx + dy * dy).sqrt();
         self.state
-            .update_user_interaction(dx, dy, dist, typing_pulse, idle_ms);
+            .update_user_interaction(dx, dy, dist, typing_pulse, idle_ms, now);
     }
     fn mark_dirty(&mut self, now: Instant) {
         self.state.sync_targets(now);
@@ -477,7 +477,7 @@ pub fn run() -> Result<()> {
                     .as_secs_f32()
                     .clamp(0.001, 0.033);
                 app_ref.last_frame = frame_now;
-                app_ref.sample_global_interaction();
+                app_ref.sample_global_interaction(frame_now);
                 app_ref.state.step(dt, frame_now);
                 let _ = app_ref.renderer.render(&app_ref.state, frame_now);
                 app_ref.needs_render = false;
