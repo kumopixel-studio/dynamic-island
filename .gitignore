@@ -1,0 +1,8 @@
+/target/
+**/*.rs.bk
+*.pdb
+*.msix
+*.pfx
+*.cer
+.DS_Store
+Thumbs.db
