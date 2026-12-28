@@ -175,10 +175,11 @@ object AppUpdater {
                 break
             }
 
-            val total = conn.contentLengthLong.let { if (it > 0) it else expectedSize }
+            val activeConn = conn ?: return Result.failure(Exception("下载连接异常"))
+            val total = activeConn.contentLengthLong.let { if (it > 0) it else expectedSize }
             var downloaded = 0L
             var lastPct = -1
-            conn.inputStream.use { input ->
+            activeConn.inputStream.use { input ->
                 FileOutputStream(tmpFile).use { output ->
                     val buf = ByteArray(16 * 1024)
                     while (true) {
