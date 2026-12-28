@@ -431,6 +431,20 @@ pub fn adapt_phone_notification(
     adapted
 }
 
+/// Extracts a lowercase `.exe` filename from an AUMID path when present.
+pub fn extract_exe_from_aumid(aumid: &str) -> Option<String> {
+    let trimmed = aumid.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let last = trimmed.rsplit(['\\', '/']).next()?.trim().to_lowercase();
+    if last.ends_with(".exe") && last.len() > 4 {
+        Some(last)
+    } else {
+        None
+    }
+}
+
 /// Returns candidate lowercase Win32 executable names used for click-to-jump window activation.
 pub fn app_process_names(kind: AppKind) -> &'static [&'static str] {
     match kind {
@@ -696,5 +710,24 @@ mod tests {
         assert_eq!(meituan.app.display_name, "美团");
         assert_eq!(meituan.tag.as_deref(), Some("手机 · 美团"));
         assert_eq!(meituan.priority, NotificationPriority::Normal);
+    }
+
+    #[test]
+    fn extracts_exe_from_aumid_paths() {
+        assert_eq!(
+            extract_exe_from_aumid(
+                "{6D809377-6AF0-444B-8957-A3773F02200E}\\Tencent\\Weixin\\Weixin.exe"
+            )
+            .as_deref(),
+            Some("weixin.exe")
+        );
+        assert_eq!(
+            extract_exe_from_aumid("com.stablyai.orca"),
+            None
+        );
+        assert_eq!(
+            extract_exe_from_aumid("C:/Apps/Feishu/Feishu.exe").as_deref(),
+            Some("feishu.exe")
+        );
     }
 }

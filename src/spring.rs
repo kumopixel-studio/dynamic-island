@@ -126,7 +126,6 @@ pub struct ExpandedButtons {
     pub notif_prev: Rect,
     pub notif_next: Rect,
     pub otp_copy: Rect,
-    pub notif_open: Rect,
     pub status_volume: Rect,
     pub status_footer: Rect,
     pub tab: Rect,
@@ -151,7 +150,6 @@ pub fn expanded_buttons(pill: Rect) -> ExpandedButtons {
         notif_prev: Rect::from_xywh(center_x - 56.0, pill.bottom - 28.0, 26.0, 20.0),
         notif_next: Rect::from_xywh(center_x + 30.0, pill.bottom - 28.0, 26.0, 20.0),
         otp_copy: Rect::from_xywh(pill.right - 82.0, pill.top + 53.0, 56.0, 26.0),
-        notif_open: Rect::from_xywh(pill.left + 14.0, pill.top + 36.0, pill.width() - 28.0, 58.0),
         status_volume: Rect::from_xywh(pill.left + 18.0 + tile_w + 8.0, pill.top + 52.0, tile_w, 44.0),
         status_footer: Rect::from_xywh(pill.left + 18.0, pill.bottom - 28.0, pill.width() - 36.0, 22.0),
         tab: Rect::from_xywh(pill.right - 46.0, pill.top + 14.0, 30.0, 22.0),
@@ -202,7 +200,6 @@ mod tests {
         assert!(pill.contains(btns.notif_prev.left, btns.notif_prev.bottom));
         assert!(pill.contains(btns.notif_next.right, btns.notif_next.bottom));
         assert!(pill.contains(btns.otp_copy.right, btns.otp_copy.bottom));
-        assert!(pill.contains(btns.notif_open.right, btns.notif_open.bottom));
         assert!(pill.contains(btns.status_volume.right, btns.status_volume.bottom));
         assert!(pill.contains(btns.status_footer.right, btns.status_footer.bottom));
         assert!(pill.contains(btns.tab.right, btns.tab.bottom));

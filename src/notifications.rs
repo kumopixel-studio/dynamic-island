@@ -488,6 +488,7 @@ fn build_notification_item(
         priority: adapted.priority,
         otp_code: adapted.otp_code,
         source_hwnd: None,
+        source_aumid: (!aumid.is_empty()).then_some(aumid),
         time_label,
         app_logo,
         logo_id,

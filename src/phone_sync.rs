@@ -309,6 +309,7 @@ fn handle_http_conn(
                 priority: adapted.priority,
                 otp_code: adapted.otp_code,
                 source_hwnd: None,
+                source_aumid: None,
                 time_label,
                 app_logo: None,
                 logo_id: 0,

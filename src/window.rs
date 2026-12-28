@@ -4,7 +4,9 @@
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
-use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, LRESULT, POINT, WAIT_OBJECT_0, WPARAM};
+use windows::Win32::Foundation::{
+    CloseHandle, HWND, LPARAM, LRESULT, POINT, RECT, WAIT_OBJECT_0, WPARAM,
+};
 use windows::Win32::Graphics::Gdi::{
     ClientToScreen, GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTOPRIMARY,
     MONITORINFO, MonitorFromPoint, ScreenToClient,
@@ -12,8 +14,8 @@ use windows::Win32::Graphics::Gdi::{
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::SystemInformation::GetTickCount;
 use windows::Win32::System::Threading::{
-    INFINITE, OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
-    QueryFullProcessImageNameW,
+    AttachThreadInput, GetCurrentThreadId, INFINITE, OpenProcess, PROCESS_NAME_WIN32,
+    PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
 };
 use windows::Win32::UI::Controls::WM_MOUSELEAVE;
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
@@ -28,22 +30,28 @@ use windows::Win32::UI::Shell::{
 use windows::Win32::UI::WindowsAndMessaging::{
     AllowSetForegroundWindow, AppendMenuW, BringWindowToTop, CW_USEDEFAULT, CreatePopupMenu,
     CreateWindowExW, DefWindowProcW, DeregisterShellHookWindow, DestroyMenu, DestroyWindow,
-    DispatchMessageW, EnumWindows, GWLP_USERDATA, GetCursorPos, GetForegroundWindow,
+    DispatchMessageW, EnumWindows, GW_OWNER, GWL_EXSTYLE, GWL_STYLE, GWLP_USERDATA,
+    GetClassNameW, GetCursorPos, GetForegroundWindow, GetWindow, GetWindowLongW, GetWindowRect,
     GetWindowTextW, GetWindowThreadProcessId, HSHELL_WINDOWACTIVATED, HTCLIENT, HTTRANSPARENT,
-    IDI_APPLICATION, IsIconic, IsWindow, IsWindowVisible, KillTimer, LoadIconW, MF_CHECKED,
-    MF_POPUP, MF_SEPARATOR, MF_STRING, MF_UNCHECKED, MSG, MWMO_INPUTAVAILABLE,
-    MsgWaitForMultipleObjectsEx, PBT_APMPOWERSTATUSCHANGE, PM_REMOVE, PeekMessageW,
-    PostQuitMessage, QS_ALLINPUT, RegisterClassW, RegisterShellHookWindow, RegisterWindowMessageW,
-    SW_RESTORE, SW_SHOW, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOZORDER, SetForegroundWindow,
-    SetTimer, SetWindowLongPtrW, SetWindowPos, ShowWindow, TPM_BOTTOMALIGN, TPM_LEFTALIGN,
-    TPM_RETURNCMD, TrackPopupMenu, TranslateMessage, WM_APP, WM_DESTROY, WM_DISPLAYCHANGE,
-    WM_DPICHANGED, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCHITTEST, WM_POWERBROADCAST,
-    WM_QUIT, WM_RBUTTONUP, WM_TIMER, WNDCLASSW, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP,
-    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    HWND_NOTOPMOST, HWND_TOPMOST, IDI_APPLICATION, IsIconic, IsWindow, IsWindowVisible, KillTimer,
+    LoadIconW, MF_CHECKED, MF_POPUP, MF_SEPARATOR, MF_STRING, MF_UNCHECKED, MSG,
+    MWMO_INPUTAVAILABLE, MsgWaitForMultipleObjectsEx, PBT_APMPOWERSTATUSCHANGE, PM_REMOVE,
+    PeekMessageW, PostQuitMessage, QS_ALLINPUT, RegisterClassW, RegisterShellHookWindow,
+    RegisterWindowMessageW, SW_RESTORE, SW_SHOW, SW_SHOWNOACTIVATE, SW_SHOWNORMAL, SWP_NOACTIVATE,
+    SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SetForegroundWindow, SetTimer,
+    SetWindowLongPtrW, SetWindowPos, ShowWindow, SwitchToThisWindow, TPM_BOTTOMALIGN,
+    TPM_LEFTALIGN, TPM_RETURNCMD, TrackPopupMenu, TranslateMessage, WM_APP, WM_DESTROY,
+    WM_DISPLAYCHANGE, WM_DPICHANGED, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCHITTEST,
+    WM_POWERBROADCAST, WM_QUIT, WM_RBUTTONUP, WM_TIMER, WNDCLASSW, WS_CAPTION, WS_EX_APPWINDOW,
+    WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    WS_THICKFRAME,
 };
 use windows::core::{BOOL, HSTRING, PCWSTR, PWSTR, Result, w};
 
-use crate::apps::{AppKind, adapt_flash_notification, app_process_names, identify_im_process};
+use crate::apps::{
+    AppKind, adapt_flash_notification, app_process_names, extract_exe_from_aumid,
+    identify_im_process,
+};
 use crate::config::{AccentTheme, AppConfig, MonitorMode, generate_pairing_token};
 use crate::media::{MediaCommand, MediaEvent, MediaWorker, spawn_media_worker};
 use crate::notifications::{
@@ -320,16 +328,6 @@ impl AppData {
             }
             HitAction::OpenNotificationApp => {
                 if let Some(notif) = self.state.selected_notification().cloned() {
-                    if !notif.is_remote {
-                        let target = notif
-                            .source_hwnd
-                            .map(|h| HWND(h as _))
-                            .filter(|h| !h.0.is_null() && unsafe { IsWindow(Some(*h)).as_bool() })
-                            .or_else(|| find_window_for_app(notif.app.kind));
-                        if let Some(hwnd) = target {
-                            bring_window_to_front(hwnd);
-                        }
-                    }
                     if let Some(removed) = self.state.dismiss_selected_notification(now)
                         && !removed.is_demo
                         && !removed.is_flash_alert
@@ -338,6 +336,26 @@ impl AppData {
                         let _ = self.notifs.tx_cmd.send(NotifCommand::Dismiss(removed.id));
                     }
                     self.state.collapse_immediately(now);
+
+                    if !notif.is_remote {
+                        let direct = notif
+                            .source_hwnd
+                            .map(|h| HWND(h as _))
+                            .filter(|h| is_usable_target_window(*h));
+                        let target = direct.or_else(|| {
+                            find_window_for_app(
+                                notif.app.kind,
+                                &notif.app.display_name,
+                                &notif.title,
+                                notif.source_aumid.as_deref(),
+                            )
+                        });
+                        if let Some(hwnd) = target {
+                            bring_window_to_front(hwnd);
+                        } else if let Some(aumid) = notif.source_aumid.as_deref() {
+                            activate_app_by_aumid(aumid);
+                        }
+                    }
                 }
             }
             HitAction::ToggleMute => {
@@ -460,6 +478,7 @@ impl AppData {
                 priority: adapted.priority,
                 otp_code: adapted.otp_code,
                 source_hwnd: Some(target_hwnd.0 as isize),
+                source_aumid: None,
                 time_label,
                 app_logo: None,
                 logo_id: 0,
@@ -1292,30 +1311,131 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
     }
 }
 
-fn find_window_for_app(kind: AppKind) -> Option<HWND> {
-    let targets = app_process_names(kind);
-    if targets.is_empty() {
-        return None;
+fn is_ignored_aux_class(cls: &str) -> bool {
+    const EXACT_OR_SUB: &[&str] = &[
+        "IME",
+        "MSCTFIME",
+        "SoPY_Hint",
+        "Sogou_TSF_UI",
+        "OleDdeWndClass",
+        "TrayIcon",
+        "Tooltip",
+        "_q_titlebar",
+        "Chrome_SystemMessageWindow",
+        "DiscordDesktopOverlayInputTrap",
+    ];
+    EXACT_OR_SUB.iter().any(|needle| cls.contains(needle))
+}
+
+fn is_usable_target_window(hwnd: HWND) -> bool {
+    if hwnd.0.is_null() || !unsafe { IsWindow(Some(hwnd)).as_bool() } {
+        return false;
+    }
+    let owner = unsafe { GetWindow(hwnd, GW_OWNER) };
+    if let Ok(o) = owner
+        && !o.0.is_null()
+    {
+        return false;
+    }
+    let ex_style = unsafe { GetWindowLongW(hwnd, GWL_EXSTYLE) };
+    if (ex_style & WS_EX_TOOLWINDOW.0 as i32) != 0 {
+        return false;
+    }
+    let cls = window_class_for_hwnd(hwnd);
+    if is_ignored_aux_class(&cls) {
+        return false;
+    }
+    true
+}
+
+fn find_window_for_app(
+    kind: AppKind,
+    app_display: &str,
+    notif_title: &str,
+    aumid: Option<&str>,
+) -> Option<HWND> {
+    let mut targets: Vec<String> = app_process_names(kind)
+        .iter()
+        .map(|s| (*s).to_string())
+        .collect();
+    if let Some(id) = aumid
+        && let Some(exe) = extract_exe_from_aumid(id)
+        && !targets.contains(&exe)
+    {
+        targets.push(exe);
     }
 
-    struct SearchCtx<'a> {
-        targets: &'a [&'static str],
+    struct SearchCtx {
+        targets: Vec<String>,
+        app_display_l: String,
+        notif_title_l: String,
         best: Option<HWND>,
         best_score: i32,
     }
 
     unsafe extern "system" fn enum_cb(hwnd: HWND, lparam: LPARAM) -> BOOL {
-        let ctx = unsafe { &mut *(lparam.0 as *mut SearchCtx<'_>) };
+        let ctx = unsafe { &mut *(lparam.0 as *mut SearchCtx) };
+        if !is_usable_target_window(hwnd) {
+            return BOOL(1);
+        }
+
         let Some(exe) = process_exe_name_for_hwnd(hwnd) else {
             return BOOL(1);
         };
         let exe_l = exe.to_lowercase();
-        if !ctx.targets.contains(&exe_l.as_str()) {
+        let exe_stem = exe_l.strip_suffix(".exe").unwrap_or(&exe_l);
+        let title = window_title_for_hwnd(hwnd);
+        let title_l = title.to_lowercase();
+
+        let matched = if !ctx.targets.is_empty() {
+            ctx.targets.iter().any(|t| t == &exe_l)
+        } else {
+            let app_len = ctx.app_display_l.chars().count();
+            app_len >= 2
+                && (exe_stem.contains(&ctx.app_display_l) || title_l.contains(&ctx.app_display_l))
+        };
+        if !matched {
             return BOOL(1);
         }
+
         let visible = unsafe { IsWindowVisible(hwnd).as_bool() };
-        let has_title = !window_title_for_hwnd(hwnd).is_empty();
-        let score = (if visible { 10 } else { 0 }) + (if has_title { 5 } else { 0 });
+        let iconic = unsafe { IsIconic(hwnd).as_bool() };
+        let mut rc = RECT::default();
+        let has_rect = unsafe { GetWindowRect(hwnd, &mut rc).is_ok() };
+        let width = (rc.right - rc.left).max(0);
+        let height = (rc.bottom - rc.top).max(0);
+
+        if !iconic && !visible && has_rect && (width < 100 || height < 80) {
+            return BOOL(1);
+        }
+
+        let ex_style = unsafe { GetWindowLongW(hwnd, GWL_EXSTYLE) };
+        let style = unsafe { GetWindowLongW(hwnd, GWL_STYLE) };
+        let mut score = 0i32;
+        if visible {
+            score += 100;
+            if !iconic {
+                score += 25;
+            }
+        }
+        if ctx.notif_title_l.chars().count() >= 2 && title_l.contains(&ctx.notif_title_l) {
+            score += 35;
+        }
+        if !ctx.app_display_l.is_empty() && title_l.contains(&ctx.app_display_l) {
+            score += 20;
+        }
+        if !title.is_empty() {
+            score += 15;
+        }
+        if (ex_style & WS_EX_APPWINDOW.0 as i32) != 0
+            || (style & (WS_CAPTION.0 | WS_THICKFRAME.0) as i32) != 0
+        {
+            score += 25;
+        }
+        if !iconic && has_rect && width >= 200 && height >= 150 {
+            score += 15;
+        }
+
         if score > ctx.best_score {
             ctx.best_score = score;
             ctx.best = Some(hwnd);
@@ -1325,29 +1445,103 @@ fn find_window_for_app(kind: AppKind) -> Option<HWND> {
 
     let mut ctx = SearchCtx {
         targets,
+        app_display_l: app_display.trim().to_lowercase(),
+        notif_title_l: notif_title.trim().to_lowercase(),
         best: None,
-        best_score: -1,
+        best_score: 0,
     };
     unsafe {
-        let _ = EnumWindows(Some(enum_cb), LPARAM(&mut ctx as *mut SearchCtx<'_> as isize));
+        let _ = EnumWindows(Some(enum_cb), LPARAM(&mut ctx as *mut SearchCtx as isize));
     }
     ctx.best
 }
 
+fn activate_app_by_aumid(aumid: &str) {
+    let trimmed = aumid.trim();
+    if trimmed.is_empty()
+        || trimmed.contains('\\')
+        || trimmed.contains('"')
+        || trimmed.chars().any(|c| c.is_control())
+    {
+        return;
+    }
+    let arg = HSTRING::from(format!("shell:AppsFolder\\{trimmed}"));
+    unsafe {
+        let _ = ShellExecuteW(None, w!("open"), w!("explorer.exe"), &arg, None, SW_SHOWNORMAL);
+    }
+}
+
 fn bring_window_to_front(hwnd: HWND) {
     unsafe {
+        let fg = GetForegroundWindow();
+        let fg_tid = if !fg.0.is_null() {
+            GetWindowThreadProcessId(fg, None)
+        } else {
+            0
+        };
+        let cur_tid = GetCurrentThreadId();
         let mut pid = 0u32;
-        GetWindowThreadProcessId(hwnd, Some(&mut pid));
-        if pid != 0 {
-            let _ = AllowSetForegroundWindow(pid);
-        }
+        let target_tid = GetWindowThreadProcessId(hwnd, Some(&mut pid));
+
         if IsIconic(hwnd).as_bool() {
             let _ = ShowWindow(hwnd, SW_RESTORE);
         } else if !IsWindowVisible(hwnd).as_bool() {
             let _ = ShowWindow(hwnd, SW_SHOW);
+            let _ = ShowWindow(hwnd, SW_RESTORE);
+        }
+
+        let attached_fg = if fg_tid != 0 && fg_tid != cur_tid {
+            AttachThreadInput(cur_tid, fg_tid, true).as_bool()
+        } else {
+            false
+        };
+        let attached_target = if target_tid != 0 && target_tid != cur_tid && target_tid != fg_tid {
+            AttachThreadInput(cur_tid, target_tid, true).as_bool()
+        } else {
+            false
+        };
+
+        if pid != 0 {
+            let _ = AllowSetForegroundWindow(pid);
         }
         let _ = BringWindowToTop(hwnd);
         let _ = SetForegroundWindow(hwnd);
+
+        if GetForegroundWindow() != hwnd {
+            SwitchToThisWindow(hwnd, true);
+        }
+        if GetForegroundWindow() != hwnd {
+            let _ = SetWindowPos(hwnd, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE);
+            let _ = SetWindowPos(
+                hwnd,
+                Some(HWND_NOTOPMOST),
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW,
+            );
+            let _ = SetForegroundWindow(hwnd);
+        }
+
+        if attached_target {
+            let _ = AttachThreadInput(cur_tid, target_tid, false);
+        }
+        if attached_fg {
+            let _ = AttachThreadInput(cur_tid, fg_tid, false);
+        }
+    }
+}
+
+fn window_class_for_hwnd(hwnd: HWND) -> String {
+    unsafe {
+        let mut buf = [0u16; 128];
+        let len = GetClassNameW(hwnd, &mut buf);
+        if len <= 0 {
+            String::new()
+        } else {
+            String::from_utf16_lossy(&buf[..len as usize])
+        }
     }
 }
 

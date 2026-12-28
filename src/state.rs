@@ -43,6 +43,7 @@ pub struct NotificationItem {
     pub priority: NotificationPriority,
     pub otp_code: Option<String>,
     pub source_hwnd: Option<isize>,
+    pub source_aumid: Option<String>,
     pub time_label: String,
     // Real app logo fetched from Windows AppInfo::DisplayInfo::GetLogo when available.
     pub app_logo: Option<RgbaImage>,
@@ -336,6 +337,7 @@ impl IslandState {
                 priority: adapted.priority,
                 otp_code: adapted.otp_code,
                 source_hwnd: None,
+                source_aumid: None,
                 time_label,
                 app_logo: None,
                 logo_id: 0,
@@ -620,9 +622,7 @@ impl IslandState {
                     if notif.otp_code.is_some() && btns.otp_copy.contains(x, y) {
                         return HitAction::CopyOtp;
                     }
-                    if btns.notif_open.contains(x, y) {
-                        return HitAction::OpenNotificationApp;
-                    }
+                    return HitAction::OpenNotificationApp;
                 }
             }
             IslandView::ExpandedStatus => {
@@ -642,11 +642,11 @@ impl IslandState {
                 }
             }
             IslandView::NotificationBanner => {
-                if let Some(notif) = self.selected_notification()
-                    && notif.otp_code.is_some()
-                    && banner_otp_button(pill).contains(x, y)
-                {
-                    return HitAction::CopyOtp;
+                if let Some(notif) = self.selected_notification() {
+                    if notif.otp_code.is_some() && banner_otp_button(pill).contains(x, y) {
+                        return HitAction::CopyOtp;
+                    }
+                    return HitAction::OpenNotificationApp;
                 }
             }
             IslandView::HudBanner => {}
@@ -938,6 +938,7 @@ mod tests {
                 priority: qq_flash.priority,
                 otp_code: None,
                 source_hwnd: Some(0x1234),
+                source_aumid: None,
                 time_label: "02:00".to_string(),
                 app_logo: None,
                 logo_id: 0,
@@ -963,6 +964,7 @@ mod tests {
                 priority: qq_real.priority,
                 otp_code: None,
                 source_hwnd: None,
+                source_aumid: None,
                 time_label: "02:00".to_string(),
                 app_logo: None,
                 logo_id: 0,
@@ -990,6 +992,7 @@ mod tests {
                 priority: NotificationPriority::Normal,
                 otp_code: None,
                 source_hwnd: None,
+                source_aumid: None,
                 time_label: "02:01".to_string(),
                 app_logo: None,
                 logo_id: 0,
@@ -1022,6 +1025,7 @@ mod tests {
                 priority: qq_flash.priority,
                 otp_code: None,
                 source_hwnd: Some(0x5678),
+                source_aumid: None,
                 time_label: "02:00".to_string(),
                 app_logo: None,
                 logo_id: 0,
@@ -1067,6 +1071,7 @@ mod tests {
                 priority: normal.priority,
                 otp_code: normal.otp_code,
                 source_hwnd: None,
+                source_aumid: None,
                 time_label: "02:10".to_string(),
                 app_logo: None,
                 logo_id: 0,
@@ -1094,6 +1099,7 @@ mod tests {
                 priority: otp.priority,
                 otp_code: otp.otp_code,
                 source_hwnd: None,
+                source_aumid: None,
                 time_label: "02:11".to_string(),
                 app_logo: None,
                 logo_id: 0,
@@ -1136,6 +1142,63 @@ mod tests {
         assert_eq!(
             state.hit_test(exp_pill.left + 40.0, exp_pill.top + 60.0, t1),
             HitAction::OpenNotificationApp
+        );
+    }
+
+    #[test]
+    fn notification_click_opens_app_from_banner_and_expanded_header() {
+        let mut state = IslandState::new();
+        let t0 = Instant::now();
+        let msg = adapt_notification("QQ", "QQ", "老张", "今晚开黑吗？");
+        state.push_notification(
+            NotificationItem {
+                id: 77,
+                app: msg.app,
+                title: msg.title,
+                body: msg.body,
+                tag: msg.tag,
+                priority: msg.priority,
+                otp_code: None,
+                source_hwnd: None,
+                source_aumid: Some("QQ".to_string()),
+                time_label: "14:40".to_string(),
+                app_logo: None,
+                logo_id: 0,
+                is_demo: false,
+                is_flash_alert: false,
+                is_remote: false,
+            },
+            t0,
+        );
+        for _ in 0..80 {
+            state.step(0.01, t0);
+        }
+        let banner = state.current_pill_rect();
+        assert_eq!(state.current_view(t0), IslandView::NotificationBanner);
+        assert_eq!(
+            state.hit_test((banner.left + banner.right) * 0.5, (banner.top + banner.bottom) * 0.5, t0),
+            HitAction::OpenNotificationApp
+        );
+
+        state.hovered = true;
+        state.sync_targets(t0);
+        for _ in 0..80 {
+            state.step(0.01, t0);
+        }
+        let exp = state.current_pill_rect();
+        let btns = expanded_buttons(exp);
+        assert_eq!(state.current_view(t0), IslandView::ExpandedNotification);
+        assert_eq!(
+            state.hit_test(exp.left + 60.0, exp.top + 18.0, t0),
+            HitAction::OpenNotificationApp
+        );
+        assert_eq!(
+            state.hit_test(
+                (btns.dismiss.left + btns.dismiss.right) * 0.5,
+                (btns.dismiss.top + btns.dismiss.bottom) * 0.5,
+                t0,
+            ),
+            HitAction::DismissNotification
         );
     }
 
