@@ -56,9 +56,13 @@ switch ($Action) {
         Stop-Process -Name "dynamic-island" -Force -ErrorAction SilentlyContinue
         Start-Sleep -Milliseconds 250
         try {
-            $pkg = Get-AppxPackage -Name "KumoPixelStudio.DynamicIsland" -ErrorAction SilentlyContinue
-            if ($pkg) {
+            $pkgs = @(Get-AppxPackage -Name "KumoPixelStudio.DynamicIsland" -ErrorAction SilentlyContinue)
+            foreach ($pkg in $pkgs) {
                 Remove-AppxPackage -Package $pkg.PackageFullName -ErrorAction SilentlyContinue
+            }
+            $allPkgs = @(Get-AppxPackage -AllUsers -Name "KumoPixelStudio.DynamicIsland" -ErrorAction SilentlyContinue)
+            foreach ($pkg in $allPkgs) {
+                Remove-AppxPackage -Package $pkg.PackageFullName -AllUsers -ErrorAction SilentlyContinue
             }
         } catch {}
     }

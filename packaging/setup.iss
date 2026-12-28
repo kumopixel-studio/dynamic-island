@@ -73,7 +73,7 @@ Filename: "powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -Fil
 Filename: "{app}\dynamic-island.exe"; Description: "立即启动 Dynamic Island（灵动岛）"; Flags: nowait postinstall skipifsilent runasoriginaluser
 
 [UninstallRun]
-Filename: "powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -File ""{app}\setup-helper.ps1"" -Action UninstallUser -InstallDir ""{app}"""; Flags: runhidden waituntilterminated runasoriginaluser; RunOnceId: "RemoveAppx"
+Filename: "powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -File ""{app}\setup-helper.ps1"" -Action UninstallUser -InstallDir ""{app}"""; Flags: runhidden waituntilterminated; RunOnceId: "RemoveAppx"
 Filename: "powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -File ""{app}\setup-helper.ps1"" -Action UninstallAdmin -InstallDir ""{app}"""; Flags: runhidden waituntilterminated; RunOnceId: "RemoveFw"
 
 [Code]
