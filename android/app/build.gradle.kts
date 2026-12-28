@@ -11,8 +11,8 @@ android {
         applicationId = "com.kumopixel.dynamicislandbridge"
         minSdk = 26
         targetSdk = 34
-        versionCode = 8
-        versionName = "0.5.3"
+        versionCode = 9
+        versionName = "0.5.4"
     }
 
     val ksPath = System.getenv("KEYSTORE_PATH")

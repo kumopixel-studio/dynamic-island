@@ -33,18 +33,19 @@ use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DeregisterShellHookWindow, DestroyMenu, DestroyWindow,
     DispatchMessageW, EnumWindows, GW_OWNER, GWL_EXSTYLE, GWL_STYLE, GWLP_USERDATA,
     GetClassNameW, GetCursorPos, GetForegroundWindow, GetWindow, GetWindowLongW, GetWindowRect,
-    GetWindowTextW, GetWindowThreadProcessId, HSHELL_WINDOWACTIVATED, HTCLIENT, HTTRANSPARENT,
-    HWND_NOTOPMOST, HWND_TOPMOST, IDI_APPLICATION, IsIconic, IsWindow, IsWindowVisible, KillTimer,
-    LoadIconW, MF_CHECKED, MF_POPUP, MF_SEPARATOR, MF_STRING, MF_UNCHECKED, MSG,
-    MWMO_INPUTAVAILABLE, MsgWaitForMultipleObjectsEx, PBT_APMPOWERSTATUSCHANGE, PM_REMOVE,
-    PeekMessageW, PostQuitMessage, QS_ALLINPUT, RegisterClassW, RegisterShellHookWindow,
-    RegisterWindowMessageW, SW_RESTORE, SW_SHOW, SW_SHOWNOACTIVATE, SW_SHOWNORMAL, SWP_NOACTIVATE,
-    SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SetForegroundWindow, SetTimer,
-    SetWindowLongPtrW, SetWindowPos, ShowWindow, SwitchToThisWindow, TPM_BOTTOMALIGN,
-    TPM_LEFTALIGN, TPM_RETURNCMD, TrackPopupMenu, TranslateMessage, WM_APP, WM_DESTROY,
-    WM_DISPLAYCHANGE, WM_DPICHANGED, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCHITTEST,
-    WM_POWERBROADCAST, WM_QUIT, WM_RBUTTONUP, WM_TIMER, WNDCLASSW, WS_CAPTION, WS_EX_APPWINDOW,
-    WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+    GetWindowTextW, GetWindowThreadProcessId, HCURSOR, HSHELL_WINDOWACTIVATED, HTCLIENT,
+    HTTRANSPARENT, HWND_NOTOPMOST, HWND_TOPMOST, IDC_ARROW, IDC_HAND, IDI_APPLICATION, IsIconic,
+    IsWindow, IsWindowVisible, KillTimer, LoadCursorW, LoadIconW, MF_CHECKED, MF_POPUP,
+    MF_SEPARATOR, MF_STRING, MF_UNCHECKED, MSG, MWMO_INPUTAVAILABLE, MsgWaitForMultipleObjectsEx,
+    PBT_APMPOWERSTATUSCHANGE, PM_REMOVE, PeekMessageW, PostQuitMessage, QS_ALLINPUT,
+    RegisterClassW, RegisterShellHookWindow, RegisterWindowMessageW, SW_RESTORE, SW_SHOW,
+    SW_SHOWNOACTIVATE, SW_SHOWNORMAL, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW,
+    SetCursor, SetForegroundWindow, SetTimer, SetWindowLongPtrW, SetWindowPos, ShowWindow,
+    SwitchToThisWindow, TPM_BOTTOMALIGN, TPM_LEFTALIGN, TPM_RETURNCMD, TrackPopupMenu,
+    TranslateMessage, WM_APP, WM_DESTROY, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_LBUTTONUP,
+    WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCHITTEST, WM_POWERBROADCAST, WM_QUIT, WM_RBUTTONUP,
+    WM_SETCURSOR, WM_TIMER, WNDCLASSW, WS_CAPTION, WS_EX_APPWINDOW, WS_EX_LAYERED,
+    WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
     WS_EX_TRANSPARENT, WS_POPUP, WS_THICKFRAME,
 };
 use windows::core::{BOOL, HSTRING, PCWSTR, PWSTR, Result, w};
@@ -106,6 +107,8 @@ const FLASH_NOTIF_ID_START: u32 = 0xF000_0001;
 struct AppData {
     hwnd: HWND,
     hit_hwnd: HWND,
+    cursor_arrow: HCURSOR,
+    cursor_hand: HCURSOR,
     last_hit_rgn: Option<(i32, i32, i32, i32, i32)>,
     dpi: f32,
     config: AppConfig,
@@ -310,20 +313,38 @@ impl AppData {
         let target = if self.state.is_hidden() || self.state.opacity.value < 0.08 {
             (0, 0, 0, 0, 0)
         } else {
-            let pill = self.state.current_pill_rect();
+            let stable_idle_orb = !self.state.hovered
+                && !self.state.pinned_expanded
+                && self.state.expand_t.value < 0.05
+                && self.state.width.is_settled()
+                && self.state.height.is_settled()
+                && self.state.top.is_settled()
+                && self.state.bounce_offset.is_settled();
             let scale = self.dpi / 96.0;
-            let l = (pill.left * scale).floor() as i32;
-            let t = (pill.top * scale).floor() as i32;
-            let r = (pill.right * scale).ceil() as i32;
-            let b = (pill.bottom * scale).ceil() as i32;
-            let rad = (self
-                .state
-                .radius
-                .value
-                .min(pill.width() * 0.5)
-                .min(pill.height() * 0.5)
-                * scale)
-                .round() as i32;
+            let (left, top, right, bottom, rad_dip) = if stable_idle_orb {
+                let w = self.state.width.value.clamp(24.0, CANVAS_W - 12.0);
+                let h = self.state.height.value.clamp(24.0, 154.0);
+                let x = (CANVAS_W - w) * 0.5;
+                // Cover the ±1.4 DIP breathing float with a static region to avoid SetWindowRgn churn.
+                let y_top = self.state.top.value - 2.0;
+                let y_bot = self.state.top.value + h + 2.0;
+                let r = self.state.radius.value.min(w * 0.5).min(h * 0.5);
+                (x, y_top, x + w, y_bot, r)
+            } else {
+                let pill = self.state.current_pill_rect();
+                let r = self
+                    .state
+                    .radius
+                    .value
+                    .min(pill.width() * 0.5)
+                    .min(pill.height() * 0.5);
+                (pill.left, pill.top, pill.right, pill.bottom, r)
+            };
+            let l = (left * scale).floor() as i32;
+            let t = (top * scale).floor() as i32;
+            let r = (right * scale).ceil() as i32;
+            let b = (bottom * scale).ceil() as i32;
+            let rad = (rad_dip * scale).round() as i32;
             (l, t, r, b, (rad * 2).max(0))
         };
 
@@ -906,12 +927,15 @@ pub fn run() -> Result<()> {
 
         let app_icon = LoadIconW(Some(hinstance.into()), PCWSTR(1 as _))
             .or_else(|_| LoadIconW(None, IDI_APPLICATION))?;
+        let cursor_arrow = LoadCursorW(None, IDC_ARROW).unwrap_or_default();
+        let cursor_hand = LoadCursorW(None, IDC_HAND).unwrap_or_default();
 
         let wc = WNDCLASSW {
             lpfnWndProc: Some(wndproc),
             hInstance: hinstance.into(),
             lpszClassName: class_name,
             hIcon: app_icon,
+            hCursor: cursor_arrow,
             ..Default::default()
         };
         RegisterClassW(&wc);
@@ -920,6 +944,7 @@ pub fn run() -> Result<()> {
             lpfnWndProc: Some(wndproc),
             hInstance: hinstance.into(),
             lpszClassName: hit_class_name,
+            hCursor: cursor_arrow,
             ..Default::default()
         };
         RegisterClassW(&hit_wc);
@@ -990,6 +1015,8 @@ pub fn run() -> Result<()> {
         let app = Box::new(AppData {
             hwnd,
             hit_hwnd,
+            cursor_arrow,
+            cursor_hand,
             last_hit_rgn: None,
             dpi,
             config,
@@ -1241,6 +1268,28 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 LRESULT(HTCLIENT as isize)
             } else {
                 LRESULT(HTTRANSPARENT as isize)
+            }
+        }
+        WM_SETCURSOR => {
+            if (lparam.0 & 0xFFFF) as u32 == HTCLIENT {
+                let mut cur = POINT::default();
+                let cursor = if unsafe { GetCursorPos(&mut cur).is_ok() } {
+                    let (dx, dy) = app.screen_to_dip(cur);
+                    let action = app.state.hit_test(dx, dy, Instant::now());
+                    if !matches!(action, HitAction::None | HitAction::PillBody) {
+                        app.cursor_hand
+                    } else {
+                        app.cursor_arrow
+                    }
+                } else {
+                    app.cursor_arrow
+                };
+                unsafe {
+                    let _ = SetCursor(Some(cursor));
+                }
+                LRESULT(1)
+            } else {
+                unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
             }
         }
         WM_MOUSEMOVE => {

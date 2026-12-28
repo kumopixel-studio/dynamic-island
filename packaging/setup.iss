@@ -1,5 +1,5 @@
 ﻿#ifndef MyAppVersion
-  #define MyAppVersion "0.5.3"
+  #define MyAppVersion "0.5.4"
 #endif
 #ifndef SourceDir
   #define SourceDir "..\dist\setup"
@@ -8,7 +8,7 @@
   #define OutputDir "..\dist"
 #endif
 #ifndef OutputBaseFilename
-  #define OutputBaseFilename "DynamicIsland-v0.5.3-x64-Setup"
+  #define OutputBaseFilename "DynamicIsland-v0.5.4-x64-Setup"
 #endif
 
 [Setup]

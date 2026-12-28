@@ -73,10 +73,10 @@ src/
 
 Grab the latest release from [**GitHub Releases**](https://github.com/kumopixel-studio/dynamic-island/releases):
 
-- **`DynamicIsland-v0.5.3-x64-Setup.exe`** *(Recommended — GUI Installer)*: One-click Inno Setup wizard with custom install directory picker, optional desktop shortcut & launch-at-startup, automatic Sparse Package notification registration (with stale-package cleanup), Private-network firewall rules, and standard Windows Apps & Features uninstaller.
-- **`DynamicIsland-v0.5.3-x64-Setup.zip`**: Scripted archive kept for compatibility with the built-in updater in older versions.
-- **`DynamicIsland-v0.5.3-x64-portable.zip`**: Zero-install portable single executable.
-- **`DynamicIsland-Bridge-v0.5.3.apk`** *(Android companion app)*: Built & signed in CI with a persistent release keystore; **includes automatic startup update checking, manual check, and in-app APK download & install** (upgrading from `v0.5.0` requires uninstalling once before future seamless in-place updates). Connect your Android phone to the same Wi-Fi, grant **Notification Access** and **Direct SMS Forwarding**, click **Auto-scan LAN**, enter the 6-digit pairing code from Tray → **手机同步 (Android)**, and optionally tap **Send Test OTP** to verify end-to-end delivery.
+- **`DynamicIsland-v0.5.4-x64-Setup.exe`** *(Recommended — GUI Installer)*: One-click Inno Setup wizard with custom install directory picker, optional desktop shortcut & launch-at-startup, automatic Sparse Package notification registration (with stale-package cleanup), Private-network firewall rules, and standard Windows Apps & Features uninstaller.
+- **`DynamicIsland-v0.5.4-x64-Setup.zip`**: Scripted archive kept for compatibility with the built-in updater in older versions.
+- **`DynamicIsland-v0.5.4-x64-portable.zip`**: Zero-install portable single executable.
+- **`DynamicIsland-Bridge-v0.5.4.apk`** *(Android companion app)*: Built & signed in CI with a persistent release keystore; **includes automatic startup update checking, manual check, and in-app APK download & install** (upgrading from `v0.5.0` requires uninstalling once before future seamless in-place updates). Connect your Android phone to the same Wi-Fi, grant **Notification Access** and **Direct SMS Forwarding**, click **Auto-scan LAN**, enter the 6-digit pairing code from Tray → **手机同步 (Android)**, and optionally tap **Send Test OTP** to verify end-to-end delivery.
 
 ### Xiaomi HyperOS / Android 13–15 Unlock Guide
 
