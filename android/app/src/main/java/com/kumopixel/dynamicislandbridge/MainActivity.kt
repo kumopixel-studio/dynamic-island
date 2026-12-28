@@ -40,6 +40,13 @@ class MainActivity : Activity() {
     private lateinit var portInput: EditText
     private lateinit var tokenInput: EditText
     private lateinit var blockedSummary: TextView
+    private lateinit var updateStatusText: TextView
+    private lateinit var updateActionBtn: Button
+    private lateinit var checkUpdateBtn: Button
+    private lateinit var openReleaseBtn: Button
+    private var availableUpdate: AndroidUpdateInfo? = null
+    private var isUpdating: Boolean = false
+    private var pendingInstallAfterGrant: Boolean = false
     private val worker = Executors.newSingleThreadExecutor()
 
     private val bgColor = Color.parseColor("#09090C")
@@ -55,12 +62,21 @@ class MainActivity : Activity() {
         super.onCreate(savedInstanceState)
         prefs = BridgePrefs(this)
         setContentView(buildUi())
+        checkForUpdates(silent = true)
     }
 
     override fun onResume() {
         super.onResume()
         refreshPermissionBadges()
         refreshBlockedSummary()
+        if (pendingInstallAfterGrant) {
+            pendingInstallAfterGrant = false
+            if (packageManager.canRequestPackageInstalls() && AppUpdater.cachedApkFile(this).exists()) {
+                launchApkInstaller()
+            } else {
+                Toast.makeText(this, "请允许「安装未知应用」后再点击更新", Toast.LENGTH_LONG).show()
+            }
+        }
     }
 
     override fun onRequestPermissionsResult(
@@ -164,7 +180,7 @@ class MainActivity : Activity() {
 
         // Header
         root.addView(TextView(this).apply {
-            text = "灵动岛伴侣 v0.5.0"
+            text = "灵动岛伴侣 v${AppUpdater.currentVersionName(this@MainActivity)}"
             textSize = 25f
             setTextColor(textPrimary)
             paint.isFakeBoldText = true
@@ -311,6 +327,47 @@ class MainActivity : Activity() {
             setOnClickListener { showAppFilterDialog() }
         })
         root.addView(optCard)
+
+        // Card 4: App auto-update
+        val updateCard = makeCard()
+        updateCard.addView(TextView(this).apply {
+            text = "应用更新"
+            textSize = 15f
+            setTextColor(textPrimary)
+            paint.isFakeBoldText = true
+        })
+        updateStatusText = TextView(this).apply {
+            text = "当前版本：v${AppUpdater.currentVersionName(this@MainActivity)} · 准备检查更新"
+            textSize = 12.5f
+            setTextColor(textMuted)
+            setPadding(0, dp(4), 0, dp(4))
+        }
+        updateCard.addView(updateStatusText)
+        updateActionBtn = makeButton("立即下载并安装", true).apply {
+            visibility = View.GONE
+            setOnClickListener {
+                availableUpdate?.let { startUpdateDownload(it) }
+            }
+        }
+        updateCard.addView(updateActionBtn)
+        checkUpdateBtn = makeButton("检查更新", false).apply {
+            setOnClickListener { checkForUpdates(silent = false) }
+        }
+        updateCard.addView(checkUpdateBtn)
+        openReleaseBtn = makeButton("在浏览器打开 GitHub 下载页", false).apply {
+            visibility = View.GONE
+            setOnClickListener {
+                val url = availableUpdate?.htmlUrl
+                    ?: "https://github.com/kumopixel-studio/dynamic-island/releases/latest"
+                try {
+                    startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+                } catch (_: Exception) {
+                    Toast.makeText(this@MainActivity, "无法打开浏览器", Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+        updateCard.addView(openReleaseBtn)
+        root.addView(updateCard)
 
         return ScrollView(this).apply {
             setBackgroundColor(bgColor)
@@ -541,6 +598,142 @@ class MainActivity : Activity() {
                     statusText.setTextColor(amberColor)
                 }
             }
+        }
+    }
+
+    private fun checkForUpdates(silent: Boolean) {
+        if (isUpdating) return
+        val currentVer = AppUpdater.currentVersionName(this)
+        updateStatusText.text = "当前版本：v$currentVer · 正在检查更新…"
+        updateStatusText.setTextColor(textMuted)
+        checkUpdateBtn.isEnabled = false
+        openReleaseBtn.visibility = View.GONE
+
+        worker.execute {
+            val res = AppUpdater.checkLatest(currentVer)
+            runOnUiThread {
+                checkUpdateBtn.isEnabled = true
+                res.onSuccess { info ->
+                    if (info == null) {
+                        availableUpdate = null
+                        updateActionBtn.visibility = View.GONE
+                        AppUpdater.clearCachedApk(this)
+                        updateStatusText.text = "● 已是最新版本 (v$currentVer)"
+                        updateStatusText.setTextColor(greenColor)
+                        if (!silent) {
+                            Toast.makeText(this, "已是最新版本 v$currentVer", Toast.LENGTH_SHORT).show()
+                        }
+                    } else {
+                        availableUpdate = info
+                        updateStatusText.text = "● 发现新版本 ${info.version}（当前 v$currentVer）"
+                        updateStatusText.setTextColor(accentColor)
+                        updateActionBtn.text = "立即下载并安装 ${info.version}"
+                        updateActionBtn.visibility = View.VISIBLE
+                        showUpdateDialog(info)
+                    }
+                }.onFailure { err ->
+                    updateStatusText.text = "检查更新失败：${err.message ?: "请检查网络"}"
+                    updateStatusText.setTextColor(amberColor)
+                    openReleaseBtn.visibility = View.VISIBLE
+                }
+            }
+        }
+    }
+
+    private fun showUpdateDialog(info: AndroidUpdateInfo) {
+        if (isFinishing || isDestroyed) return
+        val preview = if (info.notes.length > 360) info.notes.take(360) + "…" else info.notes
+        val message = buildString {
+            append("检测到新版本 ${info.version}，是否立即下载并安装？")
+            if (preview.isNotBlank()) {
+                append("\n\n")
+                append(preview)
+            }
+        }
+        AlertDialog.Builder(this)
+            .setTitle("发现新版本 ${info.version}")
+            .setMessage(message)
+            .setPositiveButton("立即更新") { _, _ -> startUpdateDownload(info) }
+            .setNegativeButton("稍后", null)
+            .show()
+    }
+
+    private fun startUpdateDownload(info: AndroidUpdateInfo) {
+        if (isUpdating) return
+        isUpdating = true
+        updateActionBtn.isEnabled = false
+        checkUpdateBtn.isEnabled = false
+        openReleaseBtn.visibility = View.GONE
+        updateStatusText.text = "正在下载 ${info.version} (0%)…"
+        updateStatusText.setTextColor(accentColor)
+
+        worker.execute {
+            val res = AppUpdater.downloadApk(this, info.apkUrl, info.sizeBytes) { pct ->
+                runOnUiThread {
+                    updateStatusText.text = "正在下载 ${info.version} ($pct%)…"
+                }
+            }
+            runOnUiThread {
+                isUpdating = false
+                updateActionBtn.isEnabled = true
+                checkUpdateBtn.isEnabled = true
+                res.onSuccess {
+                    updateStatusText.text = "● 下载完成，正在打开安装界面…"
+                    updateStatusText.setTextColor(greenColor)
+                    installDownloadedApk()
+                }.onFailure { err ->
+                    updateStatusText.text = "下载失败：${err.message ?: "网络异常"}"
+                    updateStatusText.setTextColor(amberColor)
+                    openReleaseBtn.visibility = View.VISIBLE
+                }
+            }
+        }
+    }
+
+    private fun installDownloadedApk() {
+        if (!packageManager.canRequestPackageInstalls()) {
+            AlertDialog.Builder(this)
+                .setTitle("需要授权「安装未知应用」")
+                .setMessage("开启允许安装后返回本页面，将自动弹出 ${availableUpdate?.version ?: "新版"} 安装确认界面。")
+                .setPositiveButton("去开启") { _, _ ->
+                    pendingInstallAfterGrant = true
+                    try {
+                        startActivity(
+                            Intent(
+                                Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                                Uri.parse("package:$packageName")
+                            )
+                        )
+                    } catch (_: Exception) {
+                        pendingInstallAfterGrant = false
+                        openAppDetails()
+                    }
+                }
+                .setNegativeButton("取消", null)
+                .show()
+            return
+        }
+        launchApkInstaller()
+    }
+
+    private fun launchApkInstaller() {
+        val apkFile = AppUpdater.cachedApkFile(this)
+        if (!apkFile.exists()) {
+            Toast.makeText(this, "未找到已下载的安装包，请重试", Toast.LENGTH_SHORT).show()
+            return
+        }
+        try {
+            val apkUri = Uri.parse("content://$packageName.apkprovider/update.apk")
+            val intent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(apkUri, "application/vnd.android.package-archive")
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            startActivity(intent)
+        } catch (e: Exception) {
+            updateStatusText.text = "无法拉起安装器：${e.message ?: "请从浏览器下载安装"}"
+            updateStatusText.setTextColor(amberColor)
+            openReleaseBtn.visibility = View.VISIBLE
         }
     }
 

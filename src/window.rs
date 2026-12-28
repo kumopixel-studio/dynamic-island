@@ -47,7 +47,7 @@ use crate::apps::{AppKind, adapt_flash_notification, app_process_names, identify
 use crate::config::{AccentTheme, AppConfig, MonitorMode, generate_pairing_token};
 use crate::media::{MediaCommand, MediaEvent, MediaWorker, spawn_media_worker};
 use crate::notifications::{
-    NotifCommand, NotifEvent, NotificationWorker, spawn_notification_worker,
+    NotifCommand, NotifEvent, NotificationWorker, launch_sparse_repair, spawn_notification_worker,
 };
 use crate::phone_sync::{PhoneSyncEvent, PhoneSyncWorker, spawn_phone_sync_worker};
 use crate::renderer::Renderer;
@@ -84,6 +84,7 @@ const MENU_AUTOSTART: usize = 1011;
 const MENU_PHONE_SYNC_TOGGLE: usize = 1012;
 const MENU_PHONE_COPY_PAIRING: usize = 1013;
 const MENU_PHONE_RESET_TOKEN: usize = 1014;
+const MENU_REPAIR_SPARSE: usize = 1015;
 const MENU_ACCENT_BASE: usize = 1100;
 const MENU_EXIT: usize = 1099;
 
@@ -346,7 +347,13 @@ impl AppData {
                 }
             }
             HitAction::OpenNotificationSettings => {
-                open_windows_uri(self.hwnd, w!("ms-settings:notifications"));
+                if self.state.notif_status == crate::state::NotificationAccessStatus::NeedsPackageIdentity
+                    && self.state.has_bundled_msix
+                {
+                    let _ = launch_sparse_repair();
+                } else {
+                    open_windows_uri(self.hwnd, w!("ms-settings:notifications"));
+                }
             }
             HitAction::InstallUpdate => {
                 if let UpdateState::Available(info) = self.state.update_state.clone() {
@@ -537,6 +544,16 @@ impl AppData {
             let _ = AppendMenuW(menu, MF_STRING, MENU_CLEAR_NOTIFS, w!("清空所有通知"));
             let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
 
+            if self.state.notif_status == crate::state::NotificationAccessStatus::NeedsPackageIdentity
+                && self.state.has_bundled_msix
+            {
+                let _ = AppendMenuW(
+                    menu,
+                    MF_STRING,
+                    MENU_REPAIR_SPARSE,
+                    w!("一键启用系统通知监听"),
+                );
+            }
             let _ = AppendMenuW(
                 menu,
                 MF_STRING,
@@ -688,6 +705,9 @@ impl AppData {
                 }
                 MENU_OPEN_NOTIF_SETTINGS => {
                     open_windows_uri(self.hwnd, w!("ms-settings:notifications"));
+                }
+                MENU_REPAIR_SPARSE => {
+                    let _ = launch_sparse_repair();
                 }
                 MENU_OPEN_FOCUS_SETTINGS => {
                     open_windows_uri(self.hwnd, w!("ms-settings:quiethours"));

@@ -39,6 +39,10 @@ if (-not $existing) {
 }
 
 Write-Host "正在注册 Sparse Package 通知身份..." -ForegroundColor Cyan
+$oldPkgs = @(Get-AppxPackage -Name "KumoPixelStudio.DynamicIsland" -ErrorAction SilentlyContinue)
+foreach ($p in $oldPkgs) {
+    Remove-AppxPackage -Package $p.PackageFullName -ErrorAction SilentlyContinue
+}
 Add-AppxPackage -Path (Join-Path $InstallDir "DynamicIsland.msix") -ExternalLocation $InstallDir -ForceApplicationShutdown
 
 Write-Host "正在配置局域网手机同步防火墙规则（仅专用网络）..." -ForegroundColor Cyan

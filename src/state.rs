@@ -79,7 +79,7 @@ impl NotificationAccessStatus {
         match self {
             Self::Checking => "正在检查系统通知权限…",
             Self::Active => "系统通知监听已启用",
-            Self::NeedsPackageIdentity => "需注册稀疏包以监听系统通知（详见 README）",
+            Self::NeedsPackageIdentity => "便携模式（聊天闪烁与手机同步中）",
             Self::PermissionDenied => "请在 系统设置 → 通知 中开启权限",
             Self::Unavailable => "当前系统不支持通知监听接口",
         }
@@ -127,6 +127,7 @@ pub struct IslandState {
     pub notifications: Vec<NotificationItem>,
     pub selected_notif_index: usize,
     pub notif_status: NotificationAccessStatus,
+    pub has_bundled_msix: bool,
     pub update_state: UpdateState,
     pub system: SystemSnapshot,
 
@@ -178,6 +179,7 @@ impl IslandState {
             notifications: Vec::new(),
             selected_notif_index: 0,
             notif_status: NotificationAccessStatus::Checking,
+            has_bundled_msix: crate::notifications::has_bundled_sparse_package(),
             update_state: UpdateState::Idle,
             system: SystemSnapshot::default(),
             hovered: false,
@@ -628,11 +630,10 @@ impl IslandState {
                     if matches!(self.update_state, UpdateState::Available(_)) {
                         return HitAction::InstallUpdate;
                     }
-                    if matches!(
-                        self.notif_status,
-                        NotificationAccessStatus::NeedsPackageIdentity
-                            | NotificationAccessStatus::PermissionDenied
-                    ) {
+                    if self.notif_status == NotificationAccessStatus::PermissionDenied
+                        || (self.notif_status == NotificationAccessStatus::NeedsPackageIdentity
+                            && self.has_bundled_msix)
+                    {
                         return HitAction::OpenNotificationSettings;
                     }
                 }

@@ -1698,10 +1698,25 @@ impl Renderer {
                             ("暂无新消息 · 静默模式已开启".to_string(), &self.brushes.muted)
                         } else if state.notif_status == NotificationAccessStatus::Active {
                             ("暂无新消息 · 通知监听中".to_string(), &self.brushes.accent_green)
+                        } else if state.notif_status == NotificationAccessStatus::NeedsPackageIdentity {
+                            if state.has_bundled_msix {
+                                self.brushes
+                                    .brand_dynamic
+                                    .SetColor(&hex(state.accent.rgb(), 1.0));
+                                self.brushes.brand_dynamic.SetOpacity(opacity);
+                                (
+                                    "暂无新消息 · 点击一键开启系统通知监听".to_string(),
+                                    &self.brushes.brand_dynamic,
+                                )
+                            } else {
+                                (
+                                    format!("暂无新消息 · {}", state.notif_status.label()),
+                                    &self.brushes.muted,
+                                )
+                            }
                         } else {
                             let status_brush = match state.notif_status {
-                                NotificationAccessStatus::NeedsPackageIdentity
-                                | NotificationAccessStatus::PermissionDenied => {
+                                NotificationAccessStatus::PermissionDenied => {
                                     &self.brushes.accent_yellow
                                 }
                                 _ => &self.brushes.muted,

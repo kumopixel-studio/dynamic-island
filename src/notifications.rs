@@ -549,3 +549,46 @@ fn extract_toast_text(notif: &UserNotification) -> (String, String) {
 
     ("通知".to_string(), String::new())
 }
+
+pub fn has_bundled_sparse_package() -> bool {
+    let Ok(exe) = std::env::current_exe() else {
+        return false;
+    };
+    let Some(dir) = exe.parent() else {
+        return false;
+    };
+    dir.join("DynamicIsland.msix").exists()
+}
+
+pub fn launch_sparse_repair() -> bool {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+    let Ok(exe) = std::env::current_exe() else {
+        return false;
+    };
+    let Some(dir) = exe.parent() else {
+        return false;
+    };
+    let helper = dir.join("setup-helper.ps1");
+    let msix = dir.join("DynamicIsland.msix");
+    if !helper.exists() || !msix.exists() {
+        return false;
+    }
+
+    std::process::Command::new("powershell.exe")
+        .args([
+            "-NoProfile",
+            "-WindowStyle",
+            "Hidden",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-File",
+        ])
+        .arg(&helper)
+        .args(["-Action", "RepairAndRestart", "-InstallDir"])
+        .arg(dir)
+        .creation_flags(CREATE_NO_WINDOW)
+        .spawn()
+        .is_ok()
+}
