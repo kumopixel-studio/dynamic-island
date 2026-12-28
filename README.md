@@ -73,9 +73,30 @@ src/
 
 Grab the latest release from [**GitHub Releases**](https://github.com/kumopixel-studio/dynamic-island/releases):
 
-- **`DynamicIsland-v0.4.0-x64-Setup.zip`** *(Recommended)*: Full installer with `install.ps1` (registers Sparse Package for Windows notifications and adds Private-network firewall rules for LAN phone sync).
-- **`DynamicIsland-v0.4.0-x64-portable.zip`**: Zero-install portable single executable.
-- **`DynamicIsland-Bridge-v0.4.0.apk`** *(Android companion app)*: Built & signed automatically by GitHub Actions. Connect your Android phone to the same Wi-Fi, grant Notification Access, click **Auto-scan LAN**, enter the 6-digit pairing code from Tray → **手机同步 (Android)**, and enjoy live notifications, OTP copy, and phone battery sync.
+- **`DynamicIsland-v0.5.0-x64-Setup.exe`** *(Recommended — GUI Installer)*: One-click Inno Setup wizard with custom install directory picker, optional desktop shortcut & launch-at-startup, automatic Sparse Package notification registration, Private-network firewall rules, and standard Windows Apps & Features uninstaller.
+- **`DynamicIsland-v0.5.0-x64-Setup.zip`**: Scripted archive kept for compatibility with the built-in updater in older versions.
+- **`DynamicIsland-v0.5.0-x64-portable.zip`**: Zero-install portable single executable.
+- **`DynamicIsland-Bridge-v0.5.0.apk`** *(Android companion app)*: Built & signed automatically by GitHub Actions. Connect your Android phone to the same Wi-Fi, grant **Notification Access** and **Direct SMS Forwarding**, click **Auto-scan LAN**, enter the 6-digit pairing code from Tray → **手机同步 (Android)**, and optionally tap **Send Test OTP** to verify end-to-end delivery.
+
+### Xiaomi HyperOS / Android 13–15 Unlock Guide
+
+Sideloaded APKs on Android 13+ / Xiaomi HyperOS show **"Restricted setting"** on Notification Access and redact OTP codes from `NotificationListenerService`. v0.5.0 adds a guided 3-step unlock wizard and a direct `SmsReceiver`:
+
+1. Tap **② Open Notification Access** once to trigger the restricted-setting prompt.
+2. Return and tap **① Open App Info** → `⋮` menu (or bottom) → **Allow restricted settings**.
+3. Go back to **② Open Notification Access** and toggle it on.
+4. Tap **③ Grant Direct SMS Forwarding** (and on Xiaomi, enable **Service / Notification SMS** under MIUI Permission Manager) plus **Ignore battery optimization**.
+5. If your HyperOS build hides the `⋮` menu, unlock via ADB (one-tap copy inside the app):
+   ```powershell
+   adb shell appops set com.kumopixel.dynamicislandbridge ACCESS_RESTRICTED_SETTINGS allow
+   adb shell cmd notification allow_listener com.kumopixel.dynamicislandbridge/com.kumopixel.dynamicislandbridge.IslandNotificationListener
+   ```
+
+### Windows SmartScreen & Code Signing
+
+- Binaries embed full PE `VS_VERSION_INFO` metadata and are SHA-256 Authenticode-signed in CI (`dynamic-island.exe`, `DynamicIsland.msix`, and `Setup.exe`).
+- When built without a commercial certificate secret, self-signed builds still trigger Windows SmartScreen for first-time downloaders (`More info → Run anyway`). Verify integrity with `SHA256SUMS.txt` or build from source.
+- Maintainers can supply `WINDOWS_CERT_PFX_B64`, `WINDOWS_CERT_PASSWORD`, and `WINDOWS_CERT_PUBLISHER` repository Secrets for timestamped trusted signing; official long-term options to eliminate SmartScreen are **Microsoft Store**, **SignPath Foundation** (free OSS signing), or **Azure Trusted Signing / OV-EV** + Microsoft WDSI false-positive submission.
 
 > Note: Production release builds contain **no** demo/test menu items.
 

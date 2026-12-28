@@ -1,6 +1,6 @@
 [package]
 name = "dynamic-island"
-version = "0.4.0"
+version = "0.5.0"
 edition = "2024"
 description = "An ultra-lightweight native Dynamic Island for Windows built with Rust and windows-rs (Win32 + DirectComposition + Direct2D)."
 license = "MIT"

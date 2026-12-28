@@ -44,8 +44,12 @@ fn main() {
                 .arg(&res_file)
                 .arg(&rc_file)
                 .status();
-            if let Ok(s) = status && s.success() && res_file.exists() {
-                println!("cargo:rustc-link-arg-bins={}", res_file.display());
+            if let Ok(s) = status {
+                if s.success() && res_file.exists() {
+                    println!("cargo:rustc-link-arg-bins={}", res_file.display());
+                } else {
+                    println!("cargo:warning=rc.exe failed with status {s}");
+                }
             }
         }
     }

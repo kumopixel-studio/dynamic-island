@@ -12,7 +12,6 @@ import java.util.concurrent.Executors
 
 class IslandNotificationListener : NotificationListenerService() {
     private val executor = Executors.newSingleThreadExecutor()
-    private val recentDedup = HashMap<String, Long>()
     private var lastBatterySentAt = 0L
 
     override fun onListenerConnected() {
@@ -41,16 +40,12 @@ class IslandNotificationListener : NotificationListenerService() {
         val body = if (bigText.isNotEmpty()) bigText else normalText
         if (title.isEmpty() && body.isEmpty()) return
 
-        val now = System.currentTimeMillis()
-        val key = "$pkg|$title|$body"
-        synchronized(recentDedup) {
-            val prev = recentDedup[key]
-            if (prev != null && now - prev < 2500L) return
-            recentDedup[key] = now
-            if (recentDedup.size > 64) {
-                recentDedup.entries.removeAll { now - it.value > 10_000L }
-            }
+        if (pkg in SMS_PACKAGES && prefs.directSmsEnabled && LanClient.wasRecentDirectSms(5000L)) {
+            return
         }
+
+        val now = System.currentTimeMillis()
+        if (!LanClient.shouldForward("$pkg|$title|$body", 3000L)) return
 
         val appName = resolveAppLabel(pkg)
         val battery = readBattery(this)
@@ -108,6 +103,15 @@ class IslandNotificationListener : NotificationListenerService() {
     }
 
     companion object {
+        private val SMS_PACKAGES = setOf(
+            "com.android.mms",
+            "com.miui.mms",
+            "com.google.android.apps.messaging",
+            "com.samsung.android.messaging",
+            "com.huawei.message",
+            "com.hihonor.mms"
+        )
+
         fun readBattery(context: Context): Pair<Int, Boolean>? {
             return try {
                 val intent = context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))

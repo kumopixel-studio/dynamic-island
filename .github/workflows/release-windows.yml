@@ -1,0 +1,295 @@
+name: Release Windows Installer
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Optional GitHub release tag to attach Windows artifacts to"
+        required: false
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Rust stable MSVC
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - name: Resolve version and release tag
+        run: |
+          $tag = "${{ github.event.inputs.release_tag }}"
+          if ([string]::IsNullOrWhiteSpace($tag) -and "${{ github.ref }}" -like "refs/tags/*") {
+            $tag = "${{ github.ref_name }}"
+          }
+          $ver = (Select-String -Path "Cargo.toml" -Pattern '^version\s*=\s*"([^"]+)"' | Select-Object -First 1).Matches[0].Groups[1].Value
+          if ([string]::IsNullOrWhiteSpace($tag)) {
+            $tag = "v$ver"
+            $shouldUpload = "false"
+          } else {
+            $shouldUpload = "true"
+          }
+          "APP_VERSION=$ver" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "RELEASE_TAG=$tag" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "SHOULD_UPLOAD=$shouldUpload" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          Write-Host "Building Dynamic Island $ver (tag=$tag, upload=$shouldUpload)"
+
+      - name: Apply optional trusted publisher identity
+        env:
+          WINDOWS_CERT_PUBLISHER: ${{ secrets.WINDOWS_CERT_PUBLISHER }}
+        run: |
+          if (-not [string]::IsNullOrWhiteSpace($env:WINDOWS_CERT_PUBLISHER)) {
+            Write-Host "Applying custom publisher identity to manifests: $env:WINDOWS_CERT_PUBLISHER"
+            foreach ($f in @("packaging\AppxManifest.xml", "packaging\app.msix.manifest")) {
+              $content = [System.IO.File]::ReadAllText((Resolve-Path $f).Path, [System.Text.Encoding]::UTF8)
+              $updated = $content.Replace('CN=KumoPixel Studio Dev', $env:WINDOWS_CERT_PUBLISHER)
+              [System.IO.File]::WriteAllText((Resolve-Path $f).Path, $updated, [System.Text.UTF8Encoding]::new($false))
+            }
+            "SIGN_PUBLISHER=$env:WINDOWS_CERT_PUBLISHER" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          } else {
+            "SIGN_PUBLISHER=CN=KumoPixel Studio Dev" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          }
+
+      - name: Run release tests
+        run: cargo test --release
+
+      - name: Build portable executable
+        run: |
+          cargo build --release
+          if ($LASTEXITCODE -ne 0) { throw "Portable build failed" }
+          New-Item -ItemType Directory -Path "dist\portable" -Force | Out-Null
+          Copy-Item "target\release\dynamic-island.exe" "dist\portable\dynamic-island.exe" -Force
+          Copy-Item "LICENSE" "dist\portable\LICENSE" -Force
+          Copy-Item "README.zh-CN.md" "dist\portable\README.zh-CN.md" -Force
+
+          $vi = (Get-Item "dist\portable\dynamic-island.exe").VersionInfo
+          Write-Host "PE VersionInfo: ProductName=$($vi.ProductName) FileVersion=$($vi.FileVersion) Company=$($vi.CompanyName)"
+          if ($vi.ProductName -ne "Dynamic Island") { throw "Unexpected PE ProductName: $($vi.ProductName)" }
+
+          $bytes = [System.IO.File]::ReadAllBytes((Resolve-Path "dist\portable\dynamic-island.exe").Path)
+          $text = [System.Text.Encoding]::UTF8.GetString($bytes)
+          $demoNeedles = @("发送测试通知", "演示通知", "Send Demo", "Demo Notification")
+          $foundDemo = $false
+          foreach ($n in $demoNeedles) {
+            if ($text.Contains($n)) { Write-Host "Found demo marker: $n"; $foundDemo = $true }
+          }
+          Write-Host "DEMO_STRINGS_PRESENT=$foundDemo"
+          if ($foundDemo) { throw "Demo strings detected in release binary!" }
+
+      - name: Build sparse-package executable
+        run: |
+          cargo build --release --features sparse-package
+          if ($LASTEXITCODE -ne 0) { throw "Sparse-package build failed" }
+          New-Item -ItemType Directory -Path "dist\setup" -Force | Out-Null
+          Copy-Item "target\release\dynamic-island.exe" "dist\setup\dynamic-island.exe" -Force
+          Copy-Item "packaging\setup-helper.ps1" "dist\setup\setup-helper.ps1" -Force
+          Copy-Item "packaging\install.ps1" "dist\setup\install.ps1" -Force
+          Copy-Item "packaging\uninstall.ps1" "dist\setup\uninstall.ps1" -Force
+          Copy-Item "LICENSE" "dist\setup\LICENSE" -Force
+          Copy-Item "README.zh-CN.md" "dist\setup\README.zh-CN.md" -Force
+
+      - name: Prepare signing certificate, pack MSIX, and sign binaries
+        env:
+          WINDOWS_CERT_PFX_B64: ${{ secrets.WINDOWS_CERT_PFX_B64 }}
+          WINDOWS_CERT_PASSWORD: ${{ secrets.WINDOWS_CERT_PASSWORD }}
+        run: |
+          $sdkBin = Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\bin" -Directory |
+            Where-Object { $_.Name -match '^\d+\.\d+\.\d+\.\d+$' } |
+            Sort-Object Name -Descending |
+            Select-Object -First 1
+          if (-not $sdkBin) { throw "Windows SDK bin directory not found" }
+
+          $makeAppx = Join-Path $sdkBin.FullName "x64\makeappx.exe"
+          $signTool = Join-Path $sdkBin.FullName "x64\signtool.exe"
+          "SIGNTOOL_PATH=$signTool" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+          $pfxPath = Join-Path $env:RUNNER_TEMP "di-codesign.pfx"
+          $cerOut = (Resolve-Path "dist\setup").Path + "\DynamicIsland-Dev.cer"
+          $useTrustedPfx = $false
+
+          if (-not [string]::IsNullOrWhiteSpace($env:WINDOWS_CERT_PFX_B64)) {
+            Write-Host "Using configured WINDOWS_CERT_PFX_B64 signing certificate"
+            [System.IO.File]::WriteAllBytes($pfxPath, [Convert]::FromBase64String($env:WINDOWS_CERT_PFX_B64))
+            $certObj = New-Object System.Security.Cryptography.X509Certificates.X509Certificate2(
+              $pfxPath,
+              $env:WINDOWS_CERT_PASSWORD,
+              [System.Security.Cryptography.X509Certificates.X509KeyStorageFlags]::Exportable
+            )
+            [System.IO.File]::WriteAllBytes($cerOut, $certObj.Export([System.Security.Cryptography.X509Certificates.X509ContentType]::Cert))
+            $useTrustedPfx = $true
+            "SIGN_MODE=pfx" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+            "SIGN_PFX=$pfxPath" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          } else {
+            Write-Host "Creating self-signed dev certificate for $env:SIGN_PUBLISHER"
+            $cert = New-SelfSignedCertificate `
+              -Type Custom `
+              -Subject $env:SIGN_PUBLISHER `
+              -KeyUsage DigitalSignature `
+              -FriendlyName "Dynamic Island Dev" `
+              -CertStoreLocation "Cert:\CurrentUser\My" `
+              -TextExtension @("2.5.29.37={text}1.3.6.1.5.5.7.3.3", "2.5.29.19={text}")
+            Export-Certificate -Cert $cert -FilePath $cerOut -Force | Out-Null
+            "SIGN_MODE=self" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+            "SIGN_THUMB=$($cert.Thumbprint)" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          }
+
+          $staging = Join-Path $env:RUNNER_TEMP "di-sparse-staging"
+          if (Test-Path $staging) { Remove-Item $staging -Recurse -Force }
+          New-Item -ItemType Directory -Path "$staging\Assets" -Force | Out-Null
+          Copy-Item "packaging\AppxManifest.xml" "$staging\AppxManifest.xml" -Force
+          if (Test-Path "packaging\Assets") {
+            Copy-Item "packaging\Assets\*.png" "$staging\Assets\" -Force
+          }
+
+          $msixOut = (Resolve-Path "dist\setup").Path + "\DynamicIsland.msix"
+          & $makeAppx pack /o /nv /d $staging /p $msixOut
+          if ($LASTEXITCODE -ne 0) { throw "makeappx failed" }
+
+          foreach ($target in @($msixOut, "dist\setup\dynamic-island.exe", "dist\portable\dynamic-island.exe")) {
+            Write-Host "Signing $target"
+            if ($useTrustedPfx) {
+              & $signTool sign /f $pfxPath /p $env:WINDOWS_CERT_PASSWORD /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 $target
+            } else {
+              & $signTool sign /fd SHA256 /sha1 $cert.Thumbprint $target
+            }
+            if ($LASTEXITCODE -ne 0) { throw "signtool failed for $target" }
+          }
+
+      - name: Build Inno Setup GUI installer
+        env:
+          WINDOWS_CERT_PASSWORD: ${{ secrets.WINDOWS_CERT_PASSWORD }}
+        run: |
+          $iscc = @(
+            "C:\Program Files (x86)\Inno Setup 6\ISCC.exe",
+            "C:\Program Files\Inno Setup 6\ISCC.exe"
+          ) | Where-Object { Test-Path $_ } | Select-Object -First 1
+
+          if (-not $iscc) {
+            Write-Host "Installing Inno Setup 6 via Chocolatey..."
+            choco install innosetup -y --no-progress
+            $iscc = @(
+              "C:\Program Files (x86)\Inno Setup 6\ISCC.exe",
+              "C:\Program Files\Inno Setup 6\ISCC.exe"
+            ) | Where-Object { Test-Path $_ } | Select-Object -First 1
+          }
+          if (-not $iscc) { throw "ISCC.exe not found after install" }
+
+          $isccDir = Split-Path -Parent $iscc
+          $islPath = Join-Path $isccDir "Languages\ChineseSimplified.isl"
+          if (-not (Test-Path $islPath)) {
+            $tmpIsl = Join-Path $env:RUNNER_TEMP "ChineseSimplified.isl"
+            foreach ($url in @(
+              "https://raw.githubusercontent.com/jrsoftware/issrc/main/Files/Languages/Unofficial/ChineseSimplified.isl",
+              "https://raw.githubusercontent.com/jrsoftware/issrc/is-6_3_3/Files/Languages/Unofficial/ChineseSimplified.isl"
+            )) {
+              try {
+                Invoke-WebRequest -Uri $url -OutFile $tmpIsl -UseBasicParsing -ErrorAction Stop
+                if ((Get-Item $tmpIsl).Length -gt 5000) {
+                  $islPath = $tmpIsl
+                  break
+                }
+              } catch {
+                Write-Warning "Failed downloading $url : $($_.Exception.Message)"
+              }
+            }
+          }
+
+          $baseName = "DynamicIsland-$env:RELEASE_TAG-x64-Setup"
+          $srcDir = (Resolve-Path "dist\setup").Path
+          $outDir = (Resolve-Path "dist").Path
+          $isccArgs = @(
+            "/DMyAppVersion=$env:APP_VERSION",
+            "/DSourceDir=$srcDir",
+            "/DOutputDir=$outDir",
+            "/DOutputBaseFilename=$baseName"
+          )
+          if (Test-Path $islPath) {
+            Write-Host "Using ChineseSimplified.isl at $islPath"
+            $isccArgs += "/DChineseIsl=$islPath"
+          } else {
+            Write-Warning "ChineseSimplified.isl unavailable; falling back to English wizard"
+          }
+          $isccArgs += "packaging\setup.iss"
+
+          & $iscc @isccArgs
+          if ($LASTEXITCODE -ne 0) { throw "Inno Setup compilation failed" }
+
+          $setupExe = Join-Path $outDir "$baseName.exe"
+          if (-not (Test-Path $setupExe)) { throw "Expected installer missing: $setupExe" }
+
+          Write-Host "Signing installer $setupExe"
+          if ($env:SIGN_MODE -eq "pfx") {
+            & $env:SIGNTOOL_PATH sign /f $env:SIGN_PFX /p $env:WINDOWS_CERT_PASSWORD /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 $setupExe
+          } else {
+            & $env:SIGNTOOL_PATH sign /fd SHA256 /sha1 $env:SIGN_THUMB $setupExe
+          }
+          if ($LASTEXITCODE -ne 0) { throw "signtool failed for $setupExe" }
+
+      - name: Create compatibility ZIPs and SHA256SUMS.txt
+        run: |
+          $setupZip = "dist\DynamicIsland-$env:RELEASE_TAG-x64-Setup.zip"
+          $portableZip = "dist\DynamicIsland-$env:RELEASE_TAG-x64-portable.zip"
+          $setupExe = "dist\DynamicIsland-$env:RELEASE_TAG-x64-Setup.exe"
+          Compress-Archive -Path "dist\setup\*" -DestinationPath $setupZip -Force
+          Compress-Archive -Path "dist\portable\*" -DestinationPath $portableZip -Force
+
+          $lines = @()
+          foreach ($file in @($setupExe, $setupZip, $portableZip)) {
+            $hash = (Get-FileHash -Path $file -Algorithm SHA256).Hash.ToLowerInvariant()
+            $name = Split-Path -Leaf $file
+            $lines += "$hash  $name"
+          }
+          [System.IO.File]::WriteAllLines(
+            (Resolve-Path "dist").Path + "\SHA256SUMS.txt",
+            $lines,
+            [System.Text.UTF8Encoding]::new($false)
+          )
+          Get-ChildItem "dist" -File | Format-Table Name, Length
+          Get-Content "dist\SHA256SUMS.txt"
+
+      - name: Upload Windows workflow artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: DynamicIsland-Windows-Release
+          path: |
+            dist/DynamicIsland-*-x64-Setup.exe
+            dist/DynamicIsland-*-x64-Setup.zip
+            dist/DynamicIsland-*-x64-portable.zip
+            dist/SHA256SUMS.txt
+
+      - name: Attach Windows assets to GitHub Release
+        if: env.SHOULD_UPLOAD == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $assets = @(
+            "dist\DynamicIsland-$env:RELEASE_TAG-x64-Setup.exe",
+            "dist\DynamicIsland-$env:RELEASE_TAG-x64-Setup.zip",
+            "dist\DynamicIsland-$env:RELEASE_TAG-x64-portable.zip",
+            "dist\SHA256SUMS.txt"
+          )
+          for ($attempt = 1; $attempt -le 6; $attempt++) {
+            gh release view $env:RELEASE_TAG > $null 2>&1
+            if ($LASTEXITCODE -eq 0) {
+              gh release upload $env:RELEASE_TAG @assets --clobber
+              if ($LASTEXITCODE -ne 0) { throw "gh release upload failed" }
+              Write-Host "Uploaded Windows release assets to $env:RELEASE_TAG"
+              exit 0
+            }
+            Write-Host "Waiting for release $env:RELEASE_TAG (attempt $attempt)..."
+            Start-Sleep -Seconds 5
+          }
+          Write-Warning "Release $env:RELEASE_TAG not found; artifacts remain attached to workflow run."

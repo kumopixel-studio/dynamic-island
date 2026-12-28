@@ -73,12 +73,33 @@ src/
 
 前往 [**GitHub Releases**](https://github.com/kumopixel-studio/dynamic-island/releases) 下载对应安装包：
 
-- **`DynamicIsland-v0.4.0-x64-Setup.zip`**（推荐）：解压后右键以 PowerShell 运行 `install.ps1`，自动安装到 `%LOCALAPPDATA%\Programs\DynamicIsland`、注册 Sparse Package 通知身份并配置仅专用网络的局域网防火墙规则。
-- **`DynamicIsland-v0.4.0-x64-portable.zip`**：绿色免安装单文件版本，双击即用。
-- **`DynamicIsland-Bridge-v0.4.0.apk`**（安卓伴侣 App）：由 GitHub Actions 自动编译并签名，安装后与电脑连接同一 Wi-Fi：
-  1. 在手机「灵动岛伴侣」开启 **系统通知使用权**；
+- **`DynamicIsland-v0.5.0-x64-Setup.exe`**（**推荐 · 图形化一键安装向导**）：双击运行即可自由选择安装目录、勾选桌面快捷方式与开机自启，自动完成 Sparse Package 通知身份注册与仅专用网络的局域网防火墙规则配置，支持在 Windows「应用和功能」中标准卸载。
+- **`DynamicIsland-v0.5.0-x64-Setup.zip`**：脚本版安装包（保留用于兼容旧版内置自动更新器）。
+- **`DynamicIsland-v0.5.0-x64-portable.zip`**：绿色免安装单文件版本，双击即用。
+- **`DynamicIsland-Bridge-v0.5.0.apk`**（安卓伴侣 App）：由 GitHub Actions 自动编译并签名，安装后与电脑连接同一 Wi-Fi：
+  1. 在手机「灵动岛伴侣」开启 **系统通知使用权** 和 **短信直通转发**；
   2. 在电脑托盘右键 → **手机同步 (Android)** → **复制配对信息** 查看 6 位配对码；
-  3. 手机点 **「自动扫描同 Wi-Fi 电脑」** → 输入配对码 → **「保存并测试连接」** 即可实时同步通知、验证码与手机电量！
+  3. 手机点 **「自动扫描同 Wi-Fi 电脑」** → 输入配对码 → **「保存并测试连接」** → 可点 **「发送一条测试验证码到电脑」** 立刻验证！
+
+### 小米 HyperOS / Android 13–15 权限与短信验证码解锁指引
+
+由于 Android 13+ 及小米 HyperOS 会对侧载 APK 锁定「通知使用权」并在通知栏脱敏验证码，v0.5.0 伴侣 App 已内置完整解锁向导与 **`SmsReceiver` 短信直通转发**：
+
+1. 先在 App 中点 **② 打开「通知使用权」** 触发一次系统提示（「出于安全考虑，此设置目前不可用」）；
+2. 返回 App 点 **① 打开「应用信息」** → 点右上角 `⋮`（或页面底部）→ **「允许受限制的设置」**（验证指纹/锁屏密码）；
+3. 再次点 **② 打开「通知使用权」** 开启开关；
+4. 点 **③ 授权「短信直通转发」**，并在 **小米权限管理 → 短信** 中同时勾选 **「通知类短信 / 服务类短信」**，再点 **「关闭省电限制」** 防止后台被杀。
+5. 如个别 HyperOS 版本隐藏了 `⋮` 菜单，连接电脑开启 USB 调试（及 USB 调试安全设置）后执行两行 ADB 命令即可解锁（App 内支持一键复制）：
+   ```powershell
+   adb shell appops set com.kumopixel.dynamicislandbridge ACCESS_RESTRICTED_SETTINGS allow
+   adb shell cmd notification allow_listener com.kumopixel.dynamicislandbridge/com.kumopixel.dynamicislandbridge.IslandNotificationListener
+   ```
+
+### 关于 Windows SmartScreen / 安全拦截与代码签名说明
+
+- 本项目已内置完整 PE 版本元数据（`VS_VERSION_INFO`），并在 GitHub Actions 中对 `dynamic-island.exe`、`DynamicIsland.msix` 与 `Setup.exe` 全部执行 SHA-256 Authenticode 签名。
+- 开源项目默认使用自签名开发证书时，Windows SmartScreen 对首次下载的未知发布者安装包仍会显示蓝色提示（「仍要运行」），这是 Windows 信誉机制本身的行为，与程序安全性无关。可在发布前核对 Release 中的 `SHA256SUMS.txt` 或自行从源码构建。
+- 如维护者配置仓库 Secrets（`WINDOWS_CERT_PFX_B64`、`WINDOWS_CERT_PASSWORD`、`WINDOWS_CERT_PUBLISHER`），CI 会自动切换为受信任的代码签名证书并附带 DigiCert 时间戳；长期彻底消除 SmartScreen 的官方路线为 **Microsoft Store 上架**、**SignPath Foundation 开源免费签名** 或 **Azure Trusted Signing / OV-EV 证书**，并可向 Microsoft WDSI 提交误报白名单。
 
 > 说明：正式发布的用户版本已完全移除所有测试通知菜单与演示数据。
 

@@ -27,6 +27,10 @@ class BridgePrefs(context: Context) {
         get() = prefs.getBoolean("skip_desktop_im", true)
         set(value) = prefs.edit().putBoolean("skip_desktop_im", value).apply()
 
+    var directSmsEnabled: Boolean
+        get() = prefs.getBoolean("direct_sms_enabled", true)
+        set(value) = prefs.edit().putBoolean("direct_sms_enabled", value).apply()
+
     var syncBattery: Boolean
         get() = prefs.getBoolean("sync_battery", true)
         set(value) = prefs.edit().putBoolean("sync_battery", value).apply()

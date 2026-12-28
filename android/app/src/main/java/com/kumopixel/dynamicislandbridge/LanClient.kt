@@ -19,6 +19,33 @@ data class DiscoveredHost(
 object LanClient {
     private const val DISCOVERY_PORT = 19421
     private val DISCOVERY_MSG = "DISCOVER_DYNAMIC_ISLAND".toByteArray(Charsets.UTF_8)
+    private val recentDedup = HashMap<String, Long>()
+
+    @Volatile
+    private var lastDirectSmsAt: Long = 0L
+
+    fun shouldForward(key: String, windowMs: Long = 3500L): Boolean {
+        val now = System.currentTimeMillis()
+        synchronized(recentDedup) {
+            val prev = recentDedup[key]
+            if (prev != null && now - prev < windowMs) {
+                return false
+            }
+            recentDedup[key] = now
+            if (recentDedup.size > 64) {
+                recentDedup.entries.removeAll { now - it.value > 10_000L }
+            }
+            return true
+        }
+    }
+
+    fun markDirectSmsSent() {
+        lastDirectSmsAt = System.currentTimeMillis()
+    }
+
+    fun wasRecentDirectSms(windowMs: Long = 5000L): Boolean {
+        return System.currentTimeMillis() - lastDirectSmsAt < windowMs
+    }
 
     fun deviceName(): String {
         val model = Build.MODEL?.trim().orEmpty()

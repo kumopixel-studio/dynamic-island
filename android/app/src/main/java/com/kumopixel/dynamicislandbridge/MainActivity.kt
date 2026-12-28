@@ -1,13 +1,20 @@
 package com.kumopixel.dynamicislandbridge
 
+import android.Manifest
 import android.app.Activity
 import android.app.AlertDialog
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.ComponentName
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
+import android.net.Uri
+import android.os.Build
 import android.os.Bundle
+import android.os.PowerManager
 import android.provider.Settings
 import android.text.InputFilter
 import android.text.InputType
@@ -20,12 +27,14 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.Switch
 import android.widget.TextView
+import android.widget.Toast
 import org.json.JSONObject
 import java.util.concurrent.Executors
 
 class MainActivity : Activity() {
     private lateinit var prefs: BridgePrefs
     private lateinit var permBadge: TextView
+    private lateinit var smsBadge: TextView
     private lateinit var statusText: TextView
     private lateinit var hostInput: EditText
     private lateinit var portInput: EditText
@@ -50,13 +59,46 @@ class MainActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
-        refreshPermissionBadge()
+        refreshPermissionBadges()
         refreshBlockedSummary()
+    }
+
+    override fun onRequestPermissionsResult(
+        requestCode: Int,
+        permissions: Array<out String>,
+        grantResults: IntArray
+    ) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == REQ_SMS_PERMISSION) {
+            refreshPermissionBadges()
+            val granted = grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED
+            if (granted) {
+                if (isXiaomiDevice()) {
+                    AlertDialog.Builder(this)
+                        .setTitle("短信权限已开启")
+                        .setMessage("小米 HyperOS 默认会拦截验证码类短信，请再点一次「小米权限管理」→ 权限 → 短信 → 同时勾选「通知类短信 / 服务类短信」，否则银行/验证码短信可能收不到。")
+                        .setPositiveButton("去设置") { _, _ -> openMiuiPermissionEditor() }
+                        .setNegativeButton("稍后", null)
+                        .show()
+                } else {
+                    Toast.makeText(this, "短信直通转发已授权", Toast.LENGTH_SHORT).show()
+                }
+            } else {
+                Toast.makeText(this, "未授予短信权限，可点击「小米权限管理」手动开启", Toast.LENGTH_LONG).show()
+            }
+        }
     }
 
     override fun onDestroy() {
         worker.shutdownNow()
         super.onDestroy()
+    }
+
+    private fun isXiaomiDevice(): Boolean {
+        val mfr = Build.MANUFACTURER?.lowercase().orEmpty()
+        val brand = Build.BRAND?.lowercase().orEmpty()
+        return mfr.contains("xiaomi") || mfr.contains("redmi") || mfr.contains("poco") ||
+            brand.contains("xiaomi") || brand.contains("redmi") || brand.contains("poco")
     }
 
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
@@ -82,20 +124,20 @@ class MainActivity : Activity() {
         ).apply { bottomMargin = dp(14) }
     }
 
-    private fun makeButton(label: String, primary: Boolean): Button = Button(this).apply {
+    private fun makeButton(label: String, primary: Boolean, tintFill: Int? = null): Button = Button(this).apply {
         text = label
         isAllCaps = false
-        textSize = 14f
+        textSize = 13.5f
         setTextColor(if (primary) bgColor else textPrimary)
         background = roundedBg(
-            if (primary) accentColor else Color.parseColor("#23252E"),
+            tintFill ?: if (primary) accentColor else Color.parseColor("#23252E"),
             12
         )
         setPadding(dp(14), dp(10), dp(14), dp(10))
         layoutParams = LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,
             ViewGroup.LayoutParams.WRAP_CONTENT
-        ).apply { topMargin = dp(10) }
+        ).apply { topMargin = dp(9) }
     }
 
     private fun makeInput(hintText: String, value: String, inputTypeFlag: Int): EditText = EditText(this).apply {
@@ -122,29 +164,84 @@ class MainActivity : Activity() {
 
         // Header
         root.addView(TextView(this).apply {
-            text = "灵动岛伴侣"
-            textSize = 26f
+            text = "灵动岛伴侣 v0.5.0"
+            textSize = 25f
             setTextColor(textPrimary)
             paint.isFakeBoldText = true
         })
         root.addView(TextView(this).apply {
-            text = "局域网零云端直连 · 实时同步通知、验证码与电量"
+            text = "局域网零云端直连 · 实时同步通知、短信验证码与电量"
             textSize = 13f
             setTextColor(textMuted)
-            setPadding(0, dp(4), 0, dp(18))
+            setPadding(0, dp(4), 0, dp(16))
         })
 
-        // Card 1: Notification permission
+        // Card 1: Xiaomi HyperOS / Android 13+ Unlock Wizard
         val permCard = makeCard()
+        permCard.addView(TextView(this).apply {
+            text = if (isXiaomiDevice()) "小米 HyperOS 权限解锁向导" else "权限配置与解锁向导"
+            textSize = 15f
+            setTextColor(textPrimary)
+            paint.isFakeBoldText = true
+            setPadding(0, 0, 0, dp(6))
+        })
         permBadge = TextView(this).apply {
-            textSize = 14f
+            textSize = 13.5f
             paint.isFakeBoldText = true
         }
+        smsBadge = TextView(this).apply {
+            textSize = 13.5f
+            paint.isFakeBoldText = true
+            setPadding(0, dp(4), 0, dp(6))
+        }
         permCard.addView(permBadge)
-        permCard.addView(makeButton("打开系统通知使用权设置", false).apply {
+        permCard.addView(smsBadge)
+
+        permCard.addView(TextView(this).apply {
+            text = "如点通知使用权提示「受限制的设置 / 不可用」：\n" +
+                "先点一次②触发系统提示，再点①进入应用信息 → 右上角 ⋮（或页面底部）→「允许受限制的设置」，最后回到②打开即可；" +
+                "短信验证码请同时开启下方③短信直通，并在小米权限管理中允许「通知类短信」。"
+            textSize = 12f
+            setTextColor(textMuted)
+            setLineSpacing(dp(2).toFloat(), 1f)
+            setPadding(0, 0, 0, dp(4))
+        })
+
+        permCard.addView(makeButton("① 打开「应用信息」（解除受限制的设置）", false).apply {
+            setOnClickListener { openAppDetails() }
+        })
+        permCard.addView(makeButton("② 打开「通知使用权」开关", false).apply {
             setOnClickListener {
-                startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+                try {
+                    startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+                } catch (_: Exception) {
+                    openAppDetails()
+                }
             }
+        })
+        permCard.addView(makeButton("③ 授权「短信直通转发」（推荐小米）", true).apply {
+            setOnClickListener { requestSmsPermission() }
+        })
+
+        val permEditorLabel = if (isXiaomiDevice()) {
+            "小米专属：权限管理 / 通知类短信与自启动"
+        } else {
+            "打开应用权限管理"
+        }
+        permCard.addView(
+            makeButton(
+                permEditorLabel,
+                false,
+                if (isXiaomiDevice()) Color.parseColor("#2A2418") else null
+            ).apply {
+                setOnClickListener { openMiuiPermissionEditor() }
+            }
+        )
+        permCard.addView(makeButton("关闭省电限制（防后台被杀）", false).apply {
+            setOnClickListener { requestIgnoreBatteryOptimization() }
+        })
+        permCard.addView(makeButton("小米仍打不开？查看 ADB 一键解锁命令", false).apply {
+            setOnClickListener { showAdbUnlockDialog() }
         })
         root.addView(permCard)
 
@@ -178,6 +275,9 @@ class MainActivity : Activity() {
         pairCard.addView(makeButton("保存并测试连接（同步电量）", true).apply {
             setOnClickListener { saveAndTestConnection() }
         })
+        pairCard.addView(makeButton("发送一条测试验证码到电脑", false).apply {
+            setOnClickListener { sendTestOtp() }
+        })
 
         statusText = TextView(this).apply {
             text = "等待连接"
@@ -192,6 +292,9 @@ class MainActivity : Activity() {
         // Card 3: Switches & app filter
         val optCard = makeCard()
         optCard.addView(makeSwitchRow("启用通知实时推送", prefs.enabled) { prefs.enabled = it })
+        optCard.addView(makeSwitchRow("启用短信直通转发（推荐小米）", prefs.directSmsEnabled) {
+            prefs.directSmsEnabled = it
+        })
         optCard.addView(makeSwitchRow("跳过微信 / QQ（防电脑双弹窗）", prefs.skipDesktopIm) {
             prefs.skipDesktopIm = it
         })
@@ -226,12 +329,94 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun refreshPermissionBadge() {
+    private fun refreshPermissionBadges() {
         val flat = Settings.Secure.getString(contentResolver, "enabled_notification_listeners") ?: ""
         val cn = ComponentName(this, IslandNotificationListener::class.java).flattenToString()
-        val granted = flat.contains(cn)
-        permBadge.text = if (granted) "● 通知监听权限已开启" else "● 请先开启通知使用权"
-        permBadge.setTextColor(if (granted) greenColor else amberColor)
+        val notifGranted = flat.contains(cn)
+        permBadge.text = if (notifGranted) {
+            "● 通知监听权限：已开启"
+        } else {
+            "● 通知监听权限：未开启（受限设置需解锁）"
+        }
+        permBadge.setTextColor(if (notifGranted) greenColor else amberColor)
+
+        val smsGranted = checkSelfPermission(Manifest.permission.RECEIVE_SMS) == PackageManager.PERMISSION_GRANTED
+        smsBadge.text = if (smsGranted) {
+            "● 短信直通转发：已开启（可绕过系统脱敏）"
+        } else {
+            "● 短信直通转发：未授权（小米强烈推荐）"
+        }
+        smsBadge.setTextColor(if (smsGranted) greenColor else amberColor)
+    }
+
+    private fun openAppDetails() {
+        val intent = Intent(
+            Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+            Uri.fromParts("package", packageName, null)
+        )
+        startActivity(intent)
+    }
+
+    private fun requestSmsPermission() {
+        if (checkSelfPermission(Manifest.permission.RECEIVE_SMS) == PackageManager.PERMISSION_GRANTED) {
+            Toast.makeText(this, "短信直通权限已开启", Toast.LENGTH_SHORT).show()
+            if (isXiaomiDevice()) {
+                openMiuiPermissionEditor()
+            }
+            return
+        }
+        requestPermissions(arrayOf(Manifest.permission.RECEIVE_SMS), REQ_SMS_PERMISSION)
+    }
+
+    private fun openMiuiPermissionEditor() {
+        try {
+            val intent = Intent("miui.intent.action.APP_PERM_EDITOR").apply {
+                putExtra("extra_pkgname", packageName)
+            }
+            startActivity(intent)
+        } catch (_: Exception) {
+            openAppDetails()
+        }
+    }
+
+    private fun requestIgnoreBatteryOptimization() {
+        val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager
+        if (pm != null && pm.isIgnoringBatteryOptimizations(packageName)) {
+            Toast.makeText(this, "已处于省电白名单（无限制）", Toast.LENGTH_SHORT).show()
+            return
+        }
+        try {
+            val intent = Intent(
+                Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                Uri.parse("package:$packageName")
+            )
+            startActivity(intent)
+        } catch (_: Exception) {
+            try {
+                startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+            } catch (_: Exception) {
+                openAppDetails()
+            }
+        }
+    }
+
+    private fun showAdbUnlockDialog() {
+        val cmd = "adb shell appops set $packageName ACCESS_RESTRICTED_SETTINGS allow\n" +
+            "adb shell cmd notification allow_listener $packageName/$packageName.IslandNotificationListener"
+        AlertDialog.Builder(this)
+            .setTitle("ADB 一键解锁命令（无需 Root）")
+            .setMessage(
+                "如果当前 HyperOS 版本隐藏了右上角「允许受限制的设置」，" +
+                    "连接电脑并开启 USB 调试（及 USB 调试（安全设置））后执行：\n\n$cmd\n\n" +
+                    "也可以在手机上配合 Shizuku + App Ops 开启 ACCESS_RESTRICTED_SETTINGS。"
+            )
+            .setPositiveButton("复制命令") { _, _ ->
+                val cm = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                cm?.setPrimaryClip(ClipData.newPlainText("ADB Unlock Commands", cmd))
+                Toast.makeText(this, "已复制 ADB 解锁命令", Toast.LENGTH_SHORT).show()
+            }
+            .setNegativeButton("关闭", null)
+            .show()
     }
 
     private fun refreshBlockedSummary() {
@@ -279,19 +464,23 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun saveAndTestConnection() {
+    private fun saveInputs(): Triple<String, Int, String>? {
         val host = hostInput.text.toString().trim()
         val port = portInput.text.toString().trim().toIntOrNull() ?: 19420
         val token = tokenInput.text.toString().trim()
         if (host.isEmpty() || token.isEmpty()) {
             statusText.text = "请填写电脑 IP 与 6 位配对码"
             statusText.setTextColor(amberColor)
-            return
+            return null
         }
         prefs.host = host
         prefs.port = port
         prefs.token = token
+        return Triple(host, port, token)
+    }
 
+    private fun saveAndTestConnection() {
+        val (host, port, token) = saveInputs() ?: return
         statusText.text = "正在连接 $host:$port …"
         statusText.setTextColor(textMuted)
 
@@ -315,6 +504,40 @@ class MainActivity : Activity() {
                     statusText.setTextColor(greenColor)
                 }.onFailure { err ->
                     statusText.text = "连接失败：${err.message ?: "请检查网络或防火墙"}"
+                    statusText.setTextColor(amberColor)
+                }
+            }
+        }
+    }
+
+    private fun sendTestOtp() {
+        val (host, port, token) = saveInputs() ?: return
+        statusText.text = "正在发送测试验证码到 $host:$port …"
+        statusText.setTextColor(textMuted)
+
+        worker.execute {
+            val battery = if (prefs.syncBattery) IslandNotificationListener.readBattery(this) else null
+            val payload = JSONObject().apply {
+                put("token", token)
+                put("package", "com.android.mms")
+                put("app", "短信")
+                put("title", "10690000")
+                put("body", "【灵动岛伴侣】连接测试成功，验证码 839204，5分钟内有效。")
+                put("source", "phone")
+                put("priority", "high")
+                if (battery != null) {
+                    put("device", LanClient.deviceName())
+                    put("battery", battery.first)
+                    put("charging", battery.second)
+                }
+            }
+            val ok = LanClient.postJson(host, port, "/v1/notify", token, payload)
+            runOnUiThread {
+                if (ok) {
+                    statusText.text = "● 测试验证码已发送，请查看电脑灵动岛！"
+                    statusText.setTextColor(greenColor)
+                } else {
+                    statusText.text = "发送失败：请先确认配对码与防火墙（专用网络 19420）"
                     statusText.setTextColor(amberColor)
                 }
             }
@@ -346,5 +569,9 @@ class MainActivity : Activity() {
             }
             .setNegativeButton("取消", null)
             .show()
+    }
+
+    companion object {
+        private const val REQ_SMS_PERMISSION = 1001
     }
 }
