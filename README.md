@@ -30,7 +30,7 @@
 - **Apple-style minimal streamlined capsules**: Ultra-slim semicircular notification banner (`332×50`), frameless expanded card with minimalist vector `×` / clear-all icons and iOS page dots, and **instant click-anywhere-outside collapse**.
 - **Built-in GitHub auto-updater**: Zero-dependency WinHTTP background update check & one-click self-update from GitHub Releases (automatically matching Setup vs Portable builds).
 - **Unified open-source flat app icons & adapters**: 15 crisp rounded flat icons built from **Remix Icon / IconPark / Material Design Icons** (Apache-2.0) covering **WeChat, QQ, Orca, Feishu, DingTalk, Telegram, Discord, Slack, Teams, Codex, VS Code, Chrome/browsers, Steam, Mail, and System** — plus automatic Windows `AppInfo::DisplayInfo::GetLogo` fetching for every other installed app.
-- **Click-through outside the pill**: Dynamic `WM_NCHITTEST` hit-testing lets clicks outside the rounded pill pass straight through to apps underneath.
+- **True cross-process click-through outside the pill**: Splits rendering (`WS_EX_LAYERED | WS_EX_TRANSPARENT`) from an invisible shaped input window (`SetWindowRgn`) so clicks and hovers outside the rounded pill pass straight through to browser tabs and other apps at the OS level, with drag-ignore and 140ms idle hover dwell guards.
 - **Media playback (SMTC)**: Live track title, artist, album art thumbnail (decoded via WIC), animated equalizer bars, playback progress bar, and Previous / Play-Pause / Next controls.
 - **Android Phone LAN Notification Sync (Zero-Cloud + Open-Source Companion APK)**:
   - Built-in pure-Rust LAN receiver (UDP `19421` auto-discovery + TCP `19420` 6-digit pairing token auth, restricted to private LAN / Tailscale IPs);
@@ -73,10 +73,10 @@ src/
 
 Grab the latest release from [**GitHub Releases**](https://github.com/kumopixel-studio/dynamic-island/releases):
 
-- **`DynamicIsland-v0.5.2-x64-Setup.exe`** *(Recommended — GUI Installer)*: One-click Inno Setup wizard with custom install directory picker, optional desktop shortcut & launch-at-startup, automatic Sparse Package notification registration (with stale-package cleanup), Private-network firewall rules, and standard Windows Apps & Features uninstaller.
-- **`DynamicIsland-v0.5.2-x64-Setup.zip`**: Scripted archive kept for compatibility with the built-in updater in older versions.
-- **`DynamicIsland-v0.5.2-x64-portable.zip`**: Zero-install portable single executable.
-- **`DynamicIsland-Bridge-v0.5.2.apk`** *(Android companion app)*: Built & signed in CI with a persistent release keystore; **includes automatic startup update checking, manual check, and in-app APK download & install** (upgrading from `v0.5.0` requires uninstalling once before future seamless in-place updates). Connect your Android phone to the same Wi-Fi, grant **Notification Access** and **Direct SMS Forwarding**, click **Auto-scan LAN**, enter the 6-digit pairing code from Tray → **手机同步 (Android)**, and optionally tap **Send Test OTP** to verify end-to-end delivery.
+- **`DynamicIsland-v0.5.3-x64-Setup.exe`** *(Recommended — GUI Installer)*: One-click Inno Setup wizard with custom install directory picker, optional desktop shortcut & launch-at-startup, automatic Sparse Package notification registration (with stale-package cleanup), Private-network firewall rules, and standard Windows Apps & Features uninstaller.
+- **`DynamicIsland-v0.5.3-x64-Setup.zip`**: Scripted archive kept for compatibility with the built-in updater in older versions.
+- **`DynamicIsland-v0.5.3-x64-portable.zip`**: Zero-install portable single executable.
+- **`DynamicIsland-Bridge-v0.5.3.apk`** *(Android companion app)*: Built & signed in CI with a persistent release keystore; **includes automatic startup update checking, manual check, and in-app APK download & install** (upgrading from `v0.5.0` requires uninstalling once before future seamless in-place updates). Connect your Android phone to the same Wi-Fi, grant **Notification Access** and **Direct SMS Forwarding**, click **Auto-scan LAN**, enter the 6-digit pairing code from Tray → **手机同步 (Android)**, and optionally tap **Send Test OTP** to verify end-to-end delivery.
 
 ### Xiaomi HyperOS / Android 13–15 Unlock Guide
 

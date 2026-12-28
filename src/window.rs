@@ -8,8 +8,9 @@ use windows::Win32::Foundation::{
     CloseHandle, HWND, LPARAM, LRESULT, POINT, RECT, WAIT_OBJECT_0, WPARAM,
 };
 use windows::Win32::Graphics::Gdi::{
-    ClientToScreen, GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTOPRIMARY,
-    MONITORINFO, MonitorFromPoint, ScreenToClient,
+    ClientToScreen, CreateRectRgn, CreateRoundRectRgn, DeleteObject, GetMonitorInfoW,
+    MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTOPRIMARY, MONITORINFO, MonitorFromPoint,
+    ScreenToClient, SetWindowRgn,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::SystemInformation::GetTickCount;
@@ -38,13 +39,13 @@ use windows::Win32::UI::WindowsAndMessaging::{
     MWMO_INPUTAVAILABLE, MsgWaitForMultipleObjectsEx, PBT_APMPOWERSTATUSCHANGE, PM_REMOVE,
     PeekMessageW, PostQuitMessage, QS_ALLINPUT, RegisterClassW, RegisterShellHookWindow,
     RegisterWindowMessageW, SW_RESTORE, SW_SHOW, SW_SHOWNOACTIVATE, SW_SHOWNORMAL, SWP_NOACTIVATE,
-    SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SetForegroundWindow, SetTimer,
+    SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SetForegroundWindow, SetTimer,
     SetWindowLongPtrW, SetWindowPos, ShowWindow, SwitchToThisWindow, TPM_BOTTOMALIGN,
     TPM_LEFTALIGN, TPM_RETURNCMD, TrackPopupMenu, TranslateMessage, WM_APP, WM_DESTROY,
     WM_DISPLAYCHANGE, WM_DPICHANGED, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCHITTEST,
     WM_POWERBROADCAST, WM_QUIT, WM_RBUTTONUP, WM_TIMER, WNDCLASSW, WS_CAPTION, WS_EX_APPWINDOW,
-    WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
-    WS_THICKFRAME,
+    WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+    WS_EX_TRANSPARENT, WS_POPUP, WS_THICKFRAME,
 };
 use windows::core::{BOOL, HSTRING, PCWSTR, PWSTR, Result, w};
 
@@ -96,6 +97,7 @@ const MENU_REPAIR_SPARSE: usize = 1015;
 const MENU_ACCENT_BASE: usize = 1100;
 const MENU_EXIT: usize = 1099;
 
+const HOVER_ENTER_DWELL: Duration = Duration::from_millis(140);
 const HOVER_LEAVE_DEBOUNCE: Duration = Duration::from_millis(110);
 const HSHELL_FLASH_CODE: u32 = 0x8006; // HSHELL_REDRAW | HSHELL_HIGHBIT
 const HSHELL_RUDEAPPACTIVATED_CODE: u32 = 0x8004; // HSHELL_WINDOWACTIVATED | HSHELL_HIGHBIT
@@ -103,6 +105,8 @@ const FLASH_NOTIF_ID_START: u32 = 0xF000_0001;
 
 struct AppData {
     hwnd: HWND,
+    hit_hwnd: HWND,
+    last_hit_rgn: Option<(i32, i32, i32, i32, i32)>,
     dpi: f32,
     config: AppConfig,
     last_monitor_rect: (i32, i32, i32, i32),
@@ -122,6 +126,7 @@ struct AppData {
     last_frame: Instant,
     needs_render: bool,
     tracking_leave: bool,
+    hover_enter_deadline: Option<Instant>,
     hover_leave_deadline: Option<Instant>,
     prev_mouse_down: bool,
     was_open: bool,
@@ -168,6 +173,7 @@ impl AppData {
         }
         let (dx, dy) = self.screen_to_dip(cur);
         if self.state.hit_test(dx, dy, now) == HitAction::None {
+            self.hover_enter_deadline = None;
             self.hover_leave_deadline = None;
             self.tracking_leave = false;
             self.was_open = false;
@@ -246,12 +252,21 @@ impl AppData {
             let y = rc.top;
             let _ = SetWindowPos(
                 self.hwnd,
-                None,
+                Some(HWND_TOPMOST),
                 x,
                 y,
                 px_w,
                 px_h,
-                SWP_NOZORDER | SWP_NOACTIVATE,
+                SWP_NOACTIVATE,
+            );
+            let _ = SetWindowPos(
+                self.hit_hwnd,
+                Some(HWND_TOPMOST),
+                x,
+                y,
+                px_w,
+                px_h,
+                SWP_NOACTIVATE,
             );
             let placed_dpi = GetDpiForWindow(self.hwnd).max(96) as f32;
             if (placed_dpi - self.dpi).abs() >= 0.5 {
@@ -263,13 +278,69 @@ impl AppData {
                 let x2 = rc.left + (rc.right - rc.left - px_w2) / 2;
                 let _ = SetWindowPos(
                     self.hwnd,
-                    None,
+                    Some(HWND_TOPMOST),
                     x2,
                     y,
                     px_w2,
                     px_h2,
-                    SWP_NOZORDER | SWP_NOACTIVATE,
+                    SWP_NOACTIVATE,
                 );
+                let _ = SetWindowPos(
+                    self.hit_hwnd,
+                    Some(HWND_TOPMOST),
+                    x2,
+                    y,
+                    px_w2,
+                    px_h2,
+                    SWP_NOACTIVATE,
+                );
+            }
+            self.last_hit_rgn = None;
+            self.sync_hit_region(Instant::now());
+        }
+    }
+
+    /// Synchronizes the invisible shaped input window's Win32 region to the exact
+    /// rounded pill geometry so clicks outside the pill pass straight through to
+    /// other processes (e.g. browser tabs & address bar).
+    fn sync_hit_region(&mut self, _now: Instant) {
+        if self.hit_hwnd.0.is_null() {
+            return;
+        }
+        let target = if self.state.is_hidden() || self.state.opacity.value < 0.08 {
+            (0, 0, 0, 0, 0)
+        } else {
+            let pill = self.state.current_pill_rect();
+            let scale = self.dpi / 96.0;
+            let l = (pill.left * scale).floor() as i32;
+            let t = (pill.top * scale).floor() as i32;
+            let r = (pill.right * scale).ceil() as i32;
+            let b = (pill.bottom * scale).ceil() as i32;
+            let rad = (self
+                .state
+                .radius
+                .value
+                .min(pill.width() * 0.5)
+                .min(pill.height() * 0.5)
+                * scale)
+                .round() as i32;
+            (l, t, r, b, (rad * 2).max(0))
+        };
+
+        if self.last_hit_rgn == Some(target) {
+            return;
+        }
+        self.last_hit_rgn = Some(target);
+
+        unsafe {
+            let rgn = if target.2 <= target.0 || target.3 <= target.1 {
+                CreateRectRgn(0, 0, 0, 0)
+            } else {
+                // CreateRoundRectRgn right/bottom edges are exclusive; +1 matches full pixel bounds.
+                CreateRoundRectRgn(target.0, target.1, target.2 + 1, target.3 + 1, target.4, target.4)
+            };
+            if !rgn.0.is_null() && SetWindowRgn(self.hit_hwnd, Some(rgn), false) == 0 {
+                let _ = DeleteObject(rgn.into());
             }
         }
     }
@@ -831,6 +902,7 @@ pub fn run() -> Result<()> {
     unsafe {
         let hinstance = GetModuleHandleW(None)?;
         let class_name = w!("DynamicIslandOverlayWindow");
+        let hit_class_name = w!("DynamicIslandHitWindow");
 
         let app_icon = LoadIconW(Some(hinstance.into()), PCWSTR(1 as _))
             .or_else(|_| LoadIconW(None, IDI_APPLICATION))?;
@@ -844,10 +916,41 @@ pub fn run() -> Result<()> {
         };
         RegisterClassW(&wc);
 
+        let hit_wc = WNDCLASSW {
+            lpfnWndProc: Some(wndproc),
+            hInstance: hinstance.into(),
+            lpszClassName: hit_class_name,
+            ..Default::default()
+        };
+        RegisterClassW(&hit_wc);
+
+        // Visual-only DirectComposition window: WS_EX_LAYERED | WS_EX_TRANSPARENT guarantees
+        // kernel-level cross-process click-through across the full shadow canvas.
         let hwnd = CreateWindowExW(
-            WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_NOREDIRECTIONBITMAP,
+            WS_EX_TOPMOST
+                | WS_EX_TOOLWINDOW
+                | WS_EX_NOACTIVATE
+                | WS_EX_NOREDIRECTIONBITMAP
+                | WS_EX_LAYERED
+                | WS_EX_TRANSPARENT,
             class_name,
             w!("灵动岛"),
+            WS_POPUP,
+            CW_USEDEFAULT,
+            CW_USEDEFAULT,
+            CANVAS_W as i32,
+            CANVAS_H as i32,
+            None,
+            None,
+            Some(hinstance.into()),
+            None,
+        )?;
+
+        // Invisible shaped hit-test window clipped tightly to the rounded pill via SetWindowRgn.
+        let hit_hwnd = CreateWindowExW(
+            WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_NOREDIRECTIONBITMAP,
+            hit_class_name,
+            w!(""),
             WS_POPUP,
             CW_USEDEFAULT,
             CW_USEDEFAULT,
@@ -886,6 +989,8 @@ pub fn run() -> Result<()> {
 
         let app = Box::new(AppData {
             hwnd,
+            hit_hwnd,
+            last_hit_rgn: None,
             dpi,
             config,
             last_monitor_rect: (0, 0, 0, 0),
@@ -905,6 +1010,7 @@ pub fn run() -> Result<()> {
             last_frame: now,
             needs_render: true,
             tracking_leave: false,
+            hover_enter_deadline: None,
             hover_leave_deadline: None,
             prev_mouse_down: false,
             was_open: false,
@@ -912,11 +1018,14 @@ pub fn run() -> Result<()> {
         });
         let app_ptr = Box::into_raw(app);
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, app_ptr as isize);
+        SetWindowLongPtrW(hit_hwnd, GWLP_USERDATA, app_ptr as isize);
 
         (*app_ptr).position_top_center(true);
 
         add_tray_icon(hwnd);
         let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+        let _ = ShowWindow(hit_hwnd, SW_SHOWNOACTIVATE);
+        (*app_ptr).sync_hit_region(now);
         let _ = SetTimer(Some(hwnd), TIMER_SYSTEM_ID, 2000, None);
         let _ = SetTimer(Some(hwnd), TIMER_AUDIO_ID, 250, None);
 
@@ -941,6 +1050,27 @@ pub fn run() -> Result<()> {
 
             let app_ref = &mut *app_ptr;
             let now = Instant::now();
+
+            // Check idle orb hover-enter dwell (prevents accidental expansion when grazing browser tabs).
+            if let Some(deadline) = app_ref.hover_enter_deadline
+                && now >= deadline
+            {
+                app_ref.hover_enter_deadline = None;
+                let mouse_down = (GetAsyncKeyState(VK_LBUTTON.0 as i32) as u16 & 0x8000) != 0
+                    || (GetAsyncKeyState(VK_RBUTTON.0 as i32) as u16 & 0x8000) != 0;
+                if app_ref.tracking_leave && !mouse_down && !app_ref.state.hovered {
+                    let mut cur = POINT::default();
+                    if GetCursorPos(&mut cur).is_ok() {
+                        let (dx, dy) = app_ref.screen_to_dip(cur);
+                        if app_ref.state.hit_test(dx, dy, now) != HitAction::None {
+                            app_ref.state.hovered = true;
+                            app_ref.state.trigger_bounce(-70.0);
+                            app_ref.last_frame = now;
+                            app_ref.mark_dirty(now);
+                        }
+                    }
+                }
+            }
 
             // Check hover-leave debounce timer.
             if let Some(deadline) = app_ref.hover_leave_deadline
@@ -980,7 +1110,13 @@ pub fn run() -> Result<()> {
             } else {
                 None
             };
-            let timeout_ms = match (animating, app_ref.hover_leave_deadline, idle_wakeup) {
+            let hover_deadline = match (app_ref.hover_enter_deadline, app_ref.hover_leave_deadline) {
+                (Some(a), Some(b)) => Some(a.min(b)),
+                (Some(a), None) => Some(a),
+                (None, Some(b)) => Some(b),
+                (None, None) => None,
+            };
+            let timeout_ms = match (animating, hover_deadline, idle_wakeup) {
                 (true, _, _) => 100,
                 (false, Some(deadline), _) => deadline
                     .saturating_duration_since(now)
@@ -1011,6 +1147,7 @@ pub fn run() -> Result<()> {
                 app_ref.last_frame = frame_now;
                 app_ref.sample_global_interaction();
                 app_ref.state.step(dt, frame_now);
+                app_ref.sync_hit_region(frame_now);
                 let _ = app_ref.renderer.render(&app_ref.state, frame_now);
                 app_ref.needs_render = false;
             } else if wait_res == windows::Win32::Foundation::WAIT_TIMEOUT && !animating {
@@ -1107,6 +1244,14 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             }
         }
         WM_MOUSEMOVE => {
+            let mouse_down = unsafe {
+                (GetAsyncKeyState(VK_LBUTTON.0 as i32) as u16 & 0x8000) != 0
+                    || (GetAsyncKeyState(VK_RBUTTON.0 as i32) as u16 & 0x8000) != 0
+            };
+            if mouse_down {
+                app.hover_enter_deadline = None;
+                return LRESULT(0);
+            }
             if !app.tracking_leave {
                 let mut tme = TRACKMOUSEEVENT {
                     cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
@@ -1120,11 +1265,19 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 app.tracking_leave = true;
             }
             app.hover_leave_deadline = None;
+            let now = Instant::now();
             if !app.state.hovered {
-                app.state.hovered = true;
-                app.state.trigger_bounce(-70.0);
-                app.last_frame = Instant::now();
-                app.mark_dirty(app.last_frame);
+                if app.state.current_view(now) == IslandView::IdleCompact {
+                    if app.hover_enter_deadline.is_none() {
+                        app.hover_enter_deadline = Some(now + HOVER_ENTER_DWELL);
+                    }
+                } else {
+                    app.hover_enter_deadline = None;
+                    app.state.hovered = true;
+                    app.state.trigger_bounce(-70.0);
+                    app.last_frame = now;
+                    app.mark_dirty(now);
+                }
             }
             // Gently track gaze toward the cursor when hovering the orb/pill.
             let x = (lparam.0 & 0xFFFF) as i16 as i32;
@@ -1139,6 +1292,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         }
         WM_MOUSELEAVE => {
             app.tracking_leave = false;
+            app.hover_enter_deadline = None;
             app.state.gaze_x.set_target(0.0);
             app.state.gaze_y.set_target(0.0);
             if app.state.hovered {
@@ -1148,6 +1302,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             LRESULT(0)
         }
         WM_LBUTTONUP => {
+            app.hover_enter_deadline = None;
             let x = (lparam.0 & 0xFFFF) as i16 as i32;
             let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
             let (dx, dy) = app.client_px_to_dip(x, y);
@@ -1271,27 +1426,38 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             LRESULT(0)
         }
         WM_DPICHANGED => {
-            let new_dpi = (wparam.0 & 0xFFFF) as f32;
-            app.dpi = new_dpi.max(96.0);
-            let _ = app.renderer.resize_for_dpi(app.dpi);
-            app.position_top_center(true);
-            app.mark_dirty(Instant::now());
+            if hwnd == app.hwnd {
+                let new_dpi = (wparam.0 & 0xFFFF) as f32;
+                app.dpi = new_dpi.max(96.0);
+                let _ = app.renderer.resize_for_dpi(app.dpi);
+                app.position_top_center(true);
+                app.mark_dirty(Instant::now());
+            }
             LRESULT(0)
         }
         WM_DISPLAYCHANGE => {
-            app.position_top_center(true);
-            app.mark_dirty(Instant::now());
+            if hwnd == app.hwnd {
+                app.position_top_center(true);
+                app.mark_dirty(Instant::now());
+            }
             LRESULT(0)
         }
         WM_DESTROY => {
-            unsafe {
-                if app.shell_hook_registered {
-                    let _ = DeregisterShellHookWindow(hwnd);
-                    app.shell_hook_registered = false;
+            if hwnd == app.hwnd {
+                unsafe {
+                    if !app.hit_hwnd.0.is_null() {
+                        SetWindowLongPtrW(app.hit_hwnd, GWLP_USERDATA, 0);
+                        let _ = DestroyWindow(app.hit_hwnd);
+                        app.hit_hwnd = HWND(std::ptr::null_mut());
+                    }
+                    if app.shell_hook_registered {
+                        let _ = DeregisterShellHookWindow(hwnd);
+                        app.shell_hook_registered = false;
+                    }
+                    let _ = KillTimer(Some(hwnd), TIMER_SYSTEM_ID);
+                    let _ = KillTimer(Some(hwnd), TIMER_AUDIO_ID);
+                    PostQuitMessage(0);
                 }
-                let _ = KillTimer(Some(hwnd), TIMER_SYSTEM_ID);
-                let _ = KillTimer(Some(hwnd), TIMER_AUDIO_ID);
-                PostQuitMessage(0);
             }
             LRESULT(0)
         }
